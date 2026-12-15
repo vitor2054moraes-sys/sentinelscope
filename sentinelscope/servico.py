@@ -6,6 +6,7 @@ registrada na auditoria, com resultado `negado`.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
 import sqlite3
@@ -27,6 +28,9 @@ from .projetos import (DadosInvalidos, Periodo, conferir_frase, formatar_horario
 from .redacao import redigir_obj, redigir_url
 
 MAX_ALVOS = 50
+PAPEIS_PRIMEIRO_ACESSO = ("admin", "aprovador", "operador")
+TENTATIVAS_PRIMEIRO_ACESSO = 5
+MAX_LISTA_EXECUCOES = 100
 RETENCAO_EVIDENCIA = timedelta(days=90)
 
 
@@ -54,6 +58,8 @@ class Servico:
         self.auditoria = Auditoria(banco, relogio=lambda: formatar_horario(self.agora()))
         self._controles: dict[int, ControleExecucao] = {}
         self._threads: dict[int, threading.Thread] = {}
+        self._primeiro_acesso: dict | None = None
+        self._trava_primeiro_acesso = threading.Lock()
 
     def _agora_txt(self) -> str:
         return formatar_horario(self.agora())
@@ -71,8 +77,9 @@ class Servico:
             if not por_sistema:
                 exigir(autor, "usuario.gerenciar")
             nome = texto_obrigatorio("nome", nome, 64)
-            if not all(c.isalnum() or c in "-_." for c in nome) or len(nome) < 2:
-                raise DadosInvalidos("nome: use letras, números, - _ . (2 a 64)")
+            # só ASCII: nome com acento não casaria a rota de desativar, e "аdmin" (cirílico) imitaria "admin"
+            if not all(c.isascii() and (c.isalnum() or c in "-_.") for c in nome) or len(nome) < 2:
+                raise DadosInvalidos("nome: use letras sem acento, números, - _ . (2 a 64)")
             papeis = sorted(set(papeis or []))
             if not papeis or any(p not in PAPEIS for p in papeis):
                 raise DadosInvalidos(f"papéis válidos: {', '.join(PAPEIS)}")
@@ -107,6 +114,78 @@ class Servico:
             return None
         linha = self.banco.um("SELECT * FROM usuarios WHERE token_hash = ? AND ativo = 1", (hash_token(token),))
         return self._usuario(linha) if linha else None
+
+    def tem_usuarios(self) -> bool:
+        return self.banco.um("SELECT 1 FROM usuarios LIMIT 1") is not None
+
+    def listar_usuarios(self, autor: Usuario | None) -> list[dict]:
+        exigir(autor, "usuario.gerenciar")
+        linhas = self.banco.todos("SELECT * FROM usuarios ORDER BY id")
+        return [{"nome": l["nome"], "papeis": sorted(self._usuario(l).papeis), "ativo": bool(l["ativo"]),
+                 "criado_em": l["criado_em"]} for l in linhas]
+
+    def desativar_usuario(self, autor: Usuario | None, nome: str) -> dict:
+        """O token deixa de valer na hora. Não há reativar: quem precisa de acesso de novo ganha usuário novo."""
+        quem = autor.nome if autor else "anonimo"
+        try:
+            exigir(autor, "usuario.gerenciar")
+            alvo = self.usuario_por_nome(nome)
+            if alvo.id == autor.id:
+                raise Negado("ninguém desativa o próprio usuário (evita ficar sem admin)")
+        except (Negado, NaoEncontrado) as e:
+            self._negar(quem, "usuario.desativar", e, detalhes={"nome": str(nome)[:64]})
+            raise
+        with self.banco.transacao():
+            # o autor foi autenticado antes da trava: dois admins desativando um ao outro ao mesmo tempo deixariam
+            # o sistema sem admin. Só desativa quem AINDA está ativo; o outro pedido vira conflito.
+            cur = self.banco.executar("UPDATE usuarios SET ativo = 0 WHERE id = ? AND EXISTS "
+                                      "(SELECT 1 FROM usuarios WHERE id = ? AND ativo = 1)", (alvo.id, autor.id))
+            if cur.rowcount == 1:
+                self.auditoria.registrar(usuario=autor.nome, acao="usuario.desativar", resultado="ok",
+                                         detalhes={"nome": alvo.nome})
+        if cur.rowcount != 1:
+            erro = Conflito(f"{autor.nome} não está mais ativo: nada foi desativado")
+            self._negar(quem, "usuario.desativar", erro, detalhes={"nome": alvo.nome})
+            raise erro
+        return {"nome": alvo.nome, "ativo": False}
+
+    # ------------------------------------------------------------------ primeiro acesso
+    def abrir_primeiro_acesso(self) -> str | None:
+        """Banco sem nenhum usuário: gera o código de primeiro acesso e o devolve UMA vez (só o hash fica, na
+        memória). Com usuário no banco, não há primeiro acesso: devolve None."""
+        with self._trava_primeiro_acesso:
+            if self.tem_usuarios():
+                self._primeiro_acesso = None
+                return None
+            codigo = secrets.token_urlsafe(12)
+            self._primeiro_acesso = {"hash": hash_token(codigo), "tentativas": 0}
+            return codigo
+
+    @property
+    def primeiro_acesso_aberto(self) -> bool:
+        return self._primeiro_acesso is not None and not self.tem_usuarios()
+
+    def primeiro_acesso(self, nome: str, codigo: str | None) -> tuple[Usuario, str]:
+        """Cria o primeiro usuário (admin, aprovador e operador) com o código de `abrir_primeiro_acesso`.
+        Depois de TENTATIVAS_PRIMEIRO_ACESSO códigos errados, o código morre: só abrindo o app de novo."""
+        with self._trava_primeiro_acesso:
+            estado = self._primeiro_acesso
+            try:
+                if estado is None or self.tem_usuarios():
+                    raise Conflito("o primeiro acesso não está aberto (já existe usuário, ou o código expirou: "
+                                   "feche e abra o app)")
+                if not isinstance(codigo, str) or not hmac.compare_digest(hash_token(codigo.strip()), estado["hash"]):
+                    estado["tentativas"] += 1
+                    if estado["tentativas"] >= TENTATIVAS_PRIMEIRO_ACESSO:
+                        self._primeiro_acesso = None
+                        raise Negado("código errado demais vezes: feche e abra o app para gerar outro")
+                    raise Negado("código de primeiro acesso não confere")
+            except Negado as e:
+                self._negar("primeiro-acesso", "usuario.primeiro_acesso", e)
+                raise
+            usuario, token = self.criar_usuario(nome, list(PAPEIS_PRIMEIRO_ACESSO), por_sistema=True)
+            self._primeiro_acesso = None
+            return usuario, token
 
     def usuario_por_nome(self, nome: str) -> Usuario:
         linha = self.banco.um("SELECT * FROM usuarios WHERE nome = ?", (nome,))
@@ -258,6 +337,13 @@ class Servico:
         if controle:
             dados["progresso"] = {"estado_controle": controle.estado, "requisicoes": controle.total}
         return dados
+
+    def execucoes(self, projeto_id: int, limite: int = MAX_LISTA_EXECUCOES) -> list[dict]:
+        self.projeto(projeto_id)
+        limite = max(1, min(int(limite), MAX_LISTA_EXECUCOES))
+        ids = [l["id"] for l in self.banco.todos("SELECT id FROM execucoes WHERE projeto_id = ? ORDER BY id DESC "
+                                                 "LIMIT ?", (projeto_id, limite))]
+        return [self.execucao(i) for i in ids]
 
     def decidir_execucao(self, aprovador: Usuario | None, execucao_id: int, decisao: str, justificativa: str) -> dict:
         quem = aprovador.nome if aprovador else "anonimo"

@@ -4,14 +4,54 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>SentinelScope — protótipo</title>
+<title>SentinelScope</title>
 <link rel="stylesheet" href="estilo.css">
-<script src="dados-ficticios.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
 <a class="pular" href="#conteudo">Pular para o conteúdo</a>
-<div class="app">
+
+<!-- Entrada: token, ou primeiro acesso com o código do arquivo local -->
+<div class="entrada" id="tela-entrada" hidden>
+  <div class="caixa-entrada">
+    <div class="marca">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M13 2 4 6v6c0 6 4 10 9 12 5-2 9-6 9-12V6z" fill="none" stroke="#e6e9ee" stroke-width="2"/><circle cx="13" cy="12" r="3" fill="#e6e9ee"/></svg>
+      SentinelScope
+    </div>
+    <p class="sub">Avaliação de segurança web <strong>autorizada</strong>, só neste computador (127.0.0.1). Modo passivo.</p>
+
+    <form class="painel" id="form-entrar" novalidate>
+      <h1>Entrar</h1>
+      <div><label for="e-token">Token do seu usuário</label>
+        <input id="e-token" type="password" autocomplete="off" spellcheck="false" aria-describedby="e-token-ajuda">
+        <p class="ajuda" id="e-token-ajuda">O token fica só nesta janela e some quando ela fecha.</p></div>
+      <button type="submit" class="primario">Entrar</button>
+      <p class="mensagem" id="msg-entrar" role="status"></p>
+    </form>
+
+    <form class="painel" id="form-primeiro" novalidate hidden>
+      <h1>Primeiro acesso</h1>
+      <p>Ainda não há usuário. O código está no arquivo <code>primeiro-acesso.txt</code>, na pasta de dados do app
+        (no Windows, <code>%LOCALAPPDATA%\SentinelScope</code>). O primeiro usuário recebe os papéis admin, aprovador e operador.</p>
+      <div class="campos">
+        <div><label for="p-nome">Nome do usuário</label><input id="p-nome" autocomplete="off" spellcheck="false" placeholder="ex.: adm"></div>
+        <div><label for="p-codigo">Código de primeiro acesso</label><input id="p-codigo" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <button type="submit" class="primario">Criar o primeiro usuário</button>
+      <p class="mensagem" id="msg-primeiro" role="status"></p>
+    </form>
+
+    <div class="painel" id="painel-token" hidden>
+      <h2>Guarde o token agora</h2>
+      <p>Ele aparece <strong>só esta vez</strong> (o banco guarda só o hash). Guarde num gerenciador de senhas, nunca em arquivo do projeto.</p>
+      <pre class="evidencia mono" id="token-novo"></pre>
+      <div class="botoes"><button type="button" id="b-copiar-token">Copiar</button><button type="button" class="primario" id="b-guardei">Já guardei: entrar</button></div>
+      <p class="mensagem" id="msg-token" role="status"></p>
+    </div>
+  </div>
+</div>
+
+<div class="app" id="app" hidden>
   <nav class="menu" aria-label="Seções">
     <div class="marca">
       <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M13 2 4 6v6c0 6 4 10 9 12 5-2 9-6 9-12V6z" fill="none" stroke="#e6e9ee" stroke-width="2"/><circle cx="13" cy="12" r="3" fill="#e6e9ee"/></svg>
@@ -34,23 +74,21 @@
   </nav>
 
   <main id="conteudo" tabindex="-1">
-    <p class="faixa-prototipo" role="note"><strong>Protótipo com dados fictícios.</strong> Nenhum teste real é feito por esta interface; botões só simulam o fluxo na própria página.</p>
-
-    <div class="controles" aria-label="Controles de segurança ativos">
-      <div class="controle"><svg class="icone" viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="14" height="14" rx="3" fill="none" stroke="#a9b2bf" stroke-width="1.6"/><path d="M5 9h8" stroke="#a9b2bf" stroke-width="1.6"/></svg><div><strong>Fora do escopo: bloqueado</strong><span>Todo alvo passa pela allowlist; exclusão vence.</span></div></div>
-      <div class="controle"><svg class="icone" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="6" r="3" fill="none" stroke="#a9b2bf" stroke-width="1.6"/><path d="M3 16c1-4 11-4 12 0" fill="none" stroke="#a9b2bf" stroke-width="1.6"/></svg><div><strong>Revisão humana</strong><span>Toda execução precisa de aprovação; maior risco, de outra pessoa.</span></div></div>
-      <div class="controle"><svg class="icone" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 14h14M4 14V9M8 14V5M12 14V8" stroke="#a9b2bf" stroke-width="1.6"/></svg><div><strong>Limite de requisições</strong><span>2 req/s · 100 por execução · 20 por alvo (teto no código).</span></div></div>
-      <div class="controle"><svg class="icone" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2h7l3 3v11H4z" fill="none" stroke="#a9b2bf" stroke-width="1.6"/><path d="M6 9h6M6 12h6" stroke="#a9b2bf" stroke-width="1.6"/></svg><div><strong>Auditoria: cadeia íntegra</strong><span>Registro só de acréscimo, encadeado por hash.</span></div></div>
+    <div class="barra-topo">
+      <div class="seletor-projeto"><label for="projeto-atual">Projeto</label><select id="projeto-atual"></select></div>
+      <div class="quem"><span id="quem-nome"></span> <span class="ajuda" id="quem-papeis"></span>
+        <button type="button" id="b-sair">Sair</button></div>
     </div>
+    <p class="faixa-estado" role="note" id="faixa-estado">Modo passivo · testes ativos desligados · conexões só em 127.0.0.1</p>
 
     <!-- 1. Visão geral -->
     <section id="s-visao-geral" data-rota="visao-geral" aria-labelledby="t-visao">
       <div class="cabecalho">
         <div><h1 id="t-visao">Visão geral</h1><p class="sub" data-projeto-nome></p></div>
         <div class="botoes">
-          <a class="botao" href="#alvos">Adicionar alvo</a>
+          <a class="botao" href="#alvos">Alvos e escopo</a>
           <a class="botao" href="#varreduras">Nova varredura</a>
-          <a class="botao" href="#relatorios">Gerar relatório</a>
+          <a class="botao" href="#relatorios">Exportar</a>
         </div>
       </div>
       <div class="grade-cartoes" id="cartoes"></div>
@@ -60,7 +98,7 @@
           <div class="grafico" id="grafico" role="img" aria-labelledby="t-grafico" aria-describedby="grafico-resumo"></div>
           <p class="oculto-visual" id="grafico-resumo"></p>
           <div class="tabela-rolagem" id="grafico-tabela" hidden></div>
-          <p class="ajuda">Contagem de achados com status “aberto”. A cor acompanha sempre o rótulo da severidade.</p>
+          <p class="ajuda">Contagem de achados com status “aberto” no projeto escolhido. A cor acompanha sempre o rótulo da severidade.</p>
         </div>
         <div class="painel">
           <h2>Atividades recentes</h2>
@@ -71,11 +109,12 @@
 
     <!-- 2. Alvos e escopo -->
     <section id="s-alvos" data-rota="alvos" aria-labelledby="t-alvos" hidden>
-      <div class="cabecalho"><div><h1 id="t-alvos">Alvos e escopo</h1><p class="sub">Só entra aqui o que a autorização cobre. Curinga largo, range público e notação ambígua são recusados.</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-alvos">Alvos e escopo</h1><p class="sub">Só entra aqui o que a autorização cobre. Curinga largo, range público e notação ambígua são recusados pelo validador.</p></div></div>
       <div class="duas-colunas">
         <form class="painel" id="form-autorizacao" novalidate>
-          <h2>Autorização do projeto</h2>
+          <h2>Novo projeto (autorização)</h2>
           <div class="campos">
+            <div><label for="a-nome">Nome do projeto</label><input id="a-nome" autocomplete="off"></div>
             <div><label for="a-resp">Responsável</label><input id="a-resp" autocomplete="off"></div>
             <div><label for="a-ref">Documento de autorização</label><input id="a-ref" autocomplete="off"></div>
             <div><label for="a-ini">Início do período</label><input id="a-ini" type="datetime-local"></div>
@@ -88,91 +127,98 @@
           <button type="submit" class="primario">Registrar autorização</button>
           <p class="mensagem" id="msg-autorizacao" role="status"></p>
         </form>
+        <div class="painel">
+          <h2>Projeto escolhido</h2>
+          <dl class="detalhe" id="detalhe-projeto"></dl>
+        </div>
+      </div>
+      <div class="duas-colunas">
         <form class="painel" id="form-item" novalidate>
           <h2>Adicionar item ao escopo</h2>
           <div class="campos">
             <div><label for="i-efeito">Efeito</label><select id="i-efeito"><option value="incluir">Incluir</option><option value="excluir">Excluir (vence a inclusão)</option></select></div>
             <div><label for="i-tipo">Tipo</label><select id="i-tipo"><option value="dominio">Domínio</option><option value="curinga">Curinga (*.dominio)</option><option value="ip">IP</option><option value="rede">Rede (CIDR)</option><option value="url">URL (prefixo)</option><option value="porta">Porta ou faixa</option></select></div>
           </div>
-          <div><label for="i-valor">Valor</label><input id="i-valor" autocomplete="off" placeholder="ex.: docs.empresa.example"></div>
-          <button type="submit">Adicionar</button>
+          <div><label for="i-valor">Valor</label><input id="i-valor" autocomplete="off" placeholder="ex.: 127.0.0.1"></div>
+          <div><label for="i-obs">Observação (opcional)</label><input id="i-obs" autocomplete="off"></div>
+          <div class="botoes"><button type="submit">Adicionar</button><button type="button" id="b-escopo-lab" hidden>Incluir o laboratório local</button></div>
           <p class="mensagem" id="msg-item" role="status"></p>
-          <div class="aviso">No protótipo a checagem é só uma amostra das regras do validador (<code>sentinelscope/escopo.py</code>), sem rede.</div>
+          <div class="aviso">Quem confere é o validador do servidor (<code>sentinelscope/escopo.py</code>). Nesta etapa o cliente só conecta em 127.0.0.1.</div>
+        </form>
+        <form class="painel" id="form-conferir" novalidate>
+          <h2>Conferir um alvo no escopo</h2>
+          <div><label for="c-url">URL</label><input id="c-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8771/"></div>
+          <button type="submit">Conferir (sem conectar)</button>
+          <p class="mensagem" id="msg-conferir" role="status"></p>
         </form>
       </div>
       <div class="painel">
         <h2>Itens do escopo</h2>
-        <div class="tabela-rolagem"><table><thead><tr><th>Efeito</th><th>Tipo</th><th>Valor</th><th>Observação</th></tr></thead><tbody id="tabela-escopo"></tbody></table></div>
+        <div class="tabela-rolagem"><table><thead><tr><th>Efeito</th><th>Tipo</th><th>Valor</th></tr></thead><tbody id="tabela-escopo"></tbody></table></div>
+        <p class="ajuda" id="hash-escopo"></p>
       </div>
       <div class="painel">
-        <h2>Bloqueios recentes (o validador recusou)</h2>
-        <div class="tabela-rolagem"><table><thead><tr><th>Alvo pedido</th><th>Motivo</th></tr></thead><tbody id="tabela-bloqueios"></tbody></table></div>
+        <h2>Recusas recentes neste projeto</h2>
+        <div class="tabela-rolagem"><table><thead><tr><th>Horário</th><th>Ação</th><th>Motivo</th></tr></thead><tbody id="tabela-bloqueios"></tbody></table></div>
       </div>
     </section>
 
     <!-- 3. Descoberta -->
     <section id="s-descoberta" data-rota="descoberta" aria-labelledby="t-desc" hidden>
-      <div class="cabecalho"><div><h1 id="t-desc">Descoberta</h1><p class="sub">Ativos achados por fonte passiva entram como <strong>propostos</strong>. Nada vira alvo sem aprovação e sem passar pelo escopo.</p></div></div>
-      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Ativo</th><th>IPs resolvidos</th><th>Origem</th><th>Estado</th><th>Ação</th></tr></thead><tbody id="tabela-ativos"></tbody></table></div></div>
+      <div class="cabecalho"><div><h1 id="t-desc">Descoberta</h1><p class="sub">Ativos achados por fonte passiva entrariam como <strong>propostos</strong>; nada vira alvo sem aprovação e sem passar pelo escopo.</p></div></div>
+      <div class="painel">
+        <h2>Ainda não existe nesta etapa</h2>
+        <p>As ferramentas de descoberta (Subfinder, httpx, Katana, Naabu, Nmap) estão desligadas: não estão instaladas e só ligam com o ok do adm. Por enquanto, os alvos entram à mão, em <a href="#alvos">Alvos e escopo</a>.</p>
+        <p class="ajuda">O motivo de cada uma está em <a href="#integracoes">Integrações</a>.</p>
+      </div>
     </section>
 
     <!-- 4. Varreduras -->
     <section id="s-varreduras" data-rota="varreduras" aria-labelledby="t-varr" hidden>
-      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Assistente de nova execução. Só o perfil passivo está ligado nesta etapa.</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Pedir uma execução, aprovar, iniciar e acompanhar. Só o perfil passivo está ligado nesta etapa.</p></div></div>
       <div class="painel">
-        <ol class="passos" id="passos" aria-label="Etapas do assistente">
-          <li>1. Alvo autorizado</li><li>2. Ativos</li><li>3. Perfil</li><li>4. Limites</li><li>5. Janela</li><li>6. Aprovação</li>
+        <ol class="passos" id="passos" aria-label="Etapas do pedido">
+          <li>1. Alvos</li><li>2. Perfil</li><li>3. Limites</li><li>4. Confirmação</li>
         </ol>
         <form id="assistente" novalidate>
           <div class="passo" data-passo="1">
-            <fieldset><legend>Alvo autorizado</legend>
-              <label for="w-projeto">Projeto</label><select id="w-projeto"><option data-projeto-nome></option></select>
-              <p class="ajuda" data-projeto-periodo></p></fieldset>
+            <fieldset><legend>Alvos (uma URL por linha; todas passam pelo escopo)</legend>
+              <label for="w-alvos">URLs</label><textarea id="w-alvos" spellcheck="false" placeholder="http://127.0.0.1:8771/"></textarea>
+              <div class="botoes"><button type="button" id="w-conferir">Conferir no escopo</button><button type="button" id="w-lab" hidden>Páginas do laboratório</button></div>
+              <ul class="eventos" id="w-conferencia" aria-live="polite"></ul></fieldset>
           </div>
           <div class="passo" data-passo="2" hidden>
-            <fieldset><legend>Ativos (só os aprovados e dentro do escopo)</legend><div id="w-ativos"></div></fieldset>
-          </div>
-          <div class="passo" data-passo="3" hidden>
             <fieldset><legend>Perfil de avaliação</legend>
               <label class="opcao"><input type="radio" name="perfil" value="passivo" checked> Passivo — um GET por URL; cabeçalhos, cookies, banner, erro verboso</label>
               <label class="opcao desligada"><input type="radio" name="perfil" value="ativo" disabled> Ativo (ZAP ativo, templates intrusivos, ffuf, portas) — <span class="estado desligada">desligado</span> até os testes de escopo e limites e o ok do adm</label>
             </fieldset>
           </div>
-          <div class="passo" data-passo="4" hidden>
-            <fieldset><legend>Limites (valor acima do teto é recusado)</legend>
+          <div class="passo" data-passo="3" hidden>
+            <fieldset><legend>Limites (valor acima do teto é recusado, não ajustado)</legend>
               <div class="campos">
                 <div><label for="w-taxa">Requisições por segundo (teto 10)</label><input id="w-taxa" type="number" min="0.1" max="10" step="0.1" value="2"></div>
                 <div><label for="w-conc">Concorrência (teto 4)</label><input id="w-conc" type="number" min="1" max="4" value="1"></div>
                 <div><label for="w-total">Requisições na execução (teto 5000)</label><input id="w-total" type="number" min="1" max="5000" value="100"></div>
                 <div><label for="w-alvo">Requisições por alvo (teto 500)</label><input id="w-alvo" type="number" min="1" max="500" value="20"></div>
                 <div><label for="w-dur">Duração máxima em minutos (teto 60)</label><input id="w-dur" type="number" min="1" max="60" value="5"></div>
+                <div><label for="w-tempo">Tempo-limite por requisição, s (teto 15)</label><input id="w-tempo" type="number" min="1" max="15" value="5"></div>
               </div>
-              <p class="mensagem" id="msg-limites" role="status"></p>
             </fieldset>
           </div>
-          <div class="passo" data-passo="5" hidden>
-            <fieldset><legend>Janela de execução</legend>
-              <div class="campos"><div><label for="w-ini">Início</label><input id="w-ini" type="datetime-local"></div><div><label for="w-fim">Fim</label><input id="w-fim" type="datetime-local"></div></div>
-              <p class="ajuda" data-projeto-janela></p></fieldset>
-          </div>
-          <div class="passo" data-passo="6" hidden>
-            <fieldset><legend>Confirmação e aprovação</legend>
-              <label for="w-frase">Confirmação do operador (frase exata)</label><input id="w-frase" autocomplete="off" aria-describedby="w-frase-ajuda"><p class="ajuda" id="w-frase-ajuda"></p>
-              <div class="campos"><div><label for="w-aprov">Aprovador (outra pessoa, papel aprovador)</label><select id="w-aprov"><option>Carla Lima (fictícia)</option></select></div>
-              <div><label for="w-just">Justificativa da aprovação</label><input id="w-just" autocomplete="off"></div></div>
-              <div class="aviso">Ações de maior risco exigem aprovação de outra pessoa. Nesta etapa só existe o perfil passivo.</div>
+          <div class="passo" data-passo="4" hidden>
+            <fieldset><legend>Confirmação do operador</legend>
+              <label for="w-frase">Frase exata</label><input id="w-frase" autocomplete="off" aria-describedby="w-frase-ajuda"><p class="ajuda" id="w-frase-ajuda"></p>
+              <div class="aviso">O pedido vai para aprovação. Quem tem o papel aprovador decide, com justificativa; tudo fica na auditoria.</div>
             </fieldset>
           </div>
           <div class="botoes"><button type="button" id="w-voltar">Voltar</button><button type="button" id="w-avancar" class="primario">Avançar</button></div>
           <p class="mensagem" id="msg-assistente" role="status"></p>
         </form>
       </div>
-      <div class="painel" id="painel-execucao" hidden>
-        <div class="cabecalho"><h2>Execução #13 (simulada)</h2><span class="estado" id="estado-execucao">pronta</span></div>
-        <div class="progresso" role="progressbar" aria-label="Progresso da execução" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="barra-progresso"></div></div>
-        <div class="botoes"><button type="button" id="b-pausar">Pausar</button><button type="button" id="b-retomar" disabled>Retomar</button><button type="button" id="b-parar" class="perigo">Parar</button></div>
-        <h3>Eventos</h3>
-        <ul class="eventos" id="eventos" aria-live="polite"></ul>
+      <div class="painel">
+        <div class="cabecalho"><h2>Execuções do projeto</h2><button type="button" id="b-atualizar-execucoes">Atualizar</button></div>
+        <div class="tabela-rolagem"><table><thead><tr><th>#</th><th>Pedida em</th><th>Alvos</th><th>Estado</th><th>Andamento</th><th>Ações</th></tr></thead><tbody id="tabela-execucoes"></tbody></table></div>
+        <p class="mensagem" id="msg-execucoes" role="status"></p>
       </div>
     </section>
 
@@ -184,7 +230,7 @@
         <div><label for="f-ativo">Ativo</label><select id="f-ativo"><option value="">Todos</option></select></div>
         <div><label for="f-status">Status</label><select id="f-status"><option value="">Todos</option><option value="aberto">Aberto</option><option value="aceito">Aceito</option><option value="corrigido">Corrigido</option><option value="falso_positivo">Falso positivo</option></select></div>
       </div>
-      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Severidade</th><th>Achado</th><th>Ativo</th><th>Ferramenta</th><th>Status</th></tr></thead><tbody id="tabela-achados"></tbody></table></div></div>
+      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Severidade</th><th>Achado</th><th>Ativo</th><th>Regra</th><th>Status</th></tr></thead><tbody id="tabela-achados"></tbody></table></div></div>
       <div class="painel" id="detalhe-achado" hidden tabindex="-1"></div>
     </section>
 
@@ -196,28 +242,31 @@
 
     <!-- 7. Remediação -->
     <section id="s-remediacao" data-rota="remediacao" aria-labelledby="t-rem" hidden>
-      <div class="cabecalho"><div><h1 id="t-rem">Remediação</h1><p class="sub">Tarefas de correção e revalidação segura (passiva) dos achados corrigidos.</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-rem">Remediação</h1><p class="sub">Os achados do projeto pelo status. “Revalidar” prepara uma nova varredura passiva do mesmo endereço.</p></div></div>
       <div class="quadro" id="quadro"></div>
     </section>
 
     <!-- 8. Relatórios -->
     <section id="s-relatorios" data-rota="relatorios" aria-labelledby="t-rel" hidden>
-      <div class="cabecalho"><div><h1 id="t-rel">Relatórios</h1><p class="sub">Resumo executivo e detalhes técnicos, com evidências redigidas.</p></div>
-        <div class="botoes"><button type="button" data-exportar="json">Exportar JSON (fictício)</button><button type="button" data-exportar="csv">Exportar CSV (fictício)</button></div></div>
-      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Relatório</th><th>Gerado em</th><th>Formatos</th><th>Por</th></tr></thead><tbody id="tabela-relatorios"></tbody></table></div>
-        <p class="ajuda">A exportação gera o arquivo aqui mesmo, a partir dos dados fictícios desta página; nada é enviado.</p></div>
+      <div class="cabecalho"><div><h1 id="t-rel">Relatórios</h1><p class="sub">Exporta o projeto escolhido: autorização, escopo, execuções e achados (evidências já redigidas).</p></div>
+        <div class="botoes"><button type="button" data-exportar="json">Exportar JSON</button><button type="button" data-exportar="csv">Exportar CSV dos achados</button></div></div>
+      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Severidade</th><th class="num">Abertos</th><th class="num">Aceitos</th><th class="num">Corrigidos</th><th class="num">Falsos positivos</th></tr></thead><tbody id="tabela-relatorio"></tbody></table></div>
+        <p class="ajuda">O arquivo é montado aqui mesmo, a partir do que a API devolveu; nada é enviado para fora.</p>
+        <p class="mensagem" id="msg-relatorio" role="status"></p></div>
     </section>
 
     <!-- 9. Integrações -->
     <section id="s-integracoes" data-rota="integracoes" aria-labelledby="t-int" hidden>
-      <div class="cabecalho"><div><h1 id="t-int">Integrações</h1><p class="sub">Todas desligadas nesta etapa: não estão instaladas, e cada uma só liga depois do portão de segurança e do ok do adm. Opções, versões e licenças: a confirmar na documentação oficial.</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-int">Integrações</h1><p class="sub">Todas desligadas nesta etapa: não estão instaladas, e cada uma só liga depois do portão de segurança e do ok do adm.</p></div></div>
       <div class="grade-integracoes" id="grade-integracoes"></div>
     </section>
 
     <!-- 10. Auditoria -->
     <section id="s-auditoria" data-rota="auditoria" aria-labelledby="t-aud" hidden>
-      <div class="cabecalho"><div><h1 id="t-aud">Auditoria</h1><p class="sub">Só de acréscimo. Cada linha guarda o hash da anterior; a verificação aponta a primeira linha alterada.</p></div><span class="estado ok">Cadeia íntegra (fictício)</span></div>
-      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Horário</th><th>Usuário</th><th>Ação</th><th>Ferramenta</th><th>Resultado</th><th>Hash</th></tr></thead><tbody id="tabela-auditoria"></tbody></table></div></div>
+      <div class="cabecalho"><div><h1 id="t-aud">Auditoria</h1><p class="sub">Só de acréscimo. Cada linha guarda o hash da anterior; a verificação aponta a primeira linha alterada.</p></div>
+        <div class="botoes"><label class="opcao"><input type="checkbox" id="aud-projeto"> Só do projeto escolhido</label><button type="button" id="b-verificar-auditoria">Verificar a cadeia</button><span class="estado" id="estado-auditoria">não verificada</span></div></div>
+      <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>#</th><th>Horário</th><th>Usuário</th><th>Ação</th><th>Resultado</th><th>Detalhe</th><th>Hash</th></tr></thead><tbody id="tabela-auditoria"></tbody></table></div>
+        <p class="ajuda">Mostra os 200 eventos mais recentes.</p></div>
     </section>
 
     <!-- 11. Configurações -->
@@ -225,19 +274,30 @@
       <div class="cabecalho"><div><h1 id="t-conf">Configurações</h1><p class="sub">O que é trava de segurança não se muda pela interface.</p></div></div>
       <div class="duas-colunas">
         <div class="painel"><h2>Travas desta etapa</h2>
-          <dl class="detalhe">
+          <dl class="detalhe" id="travas">
             <dt>Modo</dt><dd>Passivo <span class="estado">fixo</span></dd>
             <dt>Testes ativos</dt><dd><span class="estado desligada">desligados</span> — só com testes verdes, porteiro de escopo e o ok do adm</dd>
             <dt>Rede</dt><dd>Cliente conecta só em loopback; DNS externo desligado</dd>
             <dt>Redirecionamento</dt><dd>Não segue; destino conferido e anotado</dd>
             <dt>Tetos</dt><dd>10 req/s · concorrência 4 · 5000 req · 500 por alvo · 60 min · tempo-limite 15 s</dd>
-            <dt>Retenção de evidências</dt><dd>90 dias (padrão)</dd>
+            <dt>Retenção de evidências</dt><dd>90 dias</dd>
           </dl></div>
-        <div class="painel"><h2>Usuários e papéis (fictícios)</h2>
-          <div class="tabela-rolagem"><table><thead><tr><th>Usuário</th><th>Papéis</th></tr></thead><tbody>
-            <tr><td>ana.souza</td><td>admin, aprovador</td></tr><tr><td>carla.lima</td><td>aprovador</td></tr>
-            <tr><td>bruno.reis</td><td>operador</td></tr><tr><td>diretoria</td><td>leitor</td></tr></tbody></table></div>
-          <p class="ajuda">Quem aprova não executa; execução ativa (futura) exige aprovador diferente de quem pediu.</p></div>
+        <div class="painel" id="painel-usuarios"><h2>Usuários e papéis</h2>
+          <div class="tabela-rolagem"><table><thead><tr><th>Usuário</th><th>Papéis</th><th>Estado</th><th>Ação</th></tr></thead><tbody id="tabela-usuarios"></tbody></table></div>
+          <form id="form-usuario" novalidate>
+            <h3>Novo usuário</h3>
+            <div><label for="u-nome">Nome (letras, números, - _ .)</label><input id="u-nome" autocomplete="off" spellcheck="false"></div>
+            <fieldset><legend>Papéis</legend>
+              <label class="opcao"><input type="checkbox" name="papel" value="admin"> admin — usuários e projetos</label>
+              <label class="opcao"><input type="checkbox" name="papel" value="aprovador"> aprovador — projetos, escopo e aprovação</label>
+              <label class="opcao"><input type="checkbox" name="papel" value="operador"> operador — pede e inicia execuções</label>
+              <label class="opcao"><input type="checkbox" name="papel" value="leitor"> leitor — só lê</label>
+            </fieldset>
+            <button type="submit">Criar usuário</button>
+            <p class="mensagem" id="msg-usuario" role="status"></p>
+            <pre class="evidencia mono" id="token-usuario" hidden></pre>
+          </form>
+          <p class="ajuda">Quem aprova não precisa ser quem executa; no modo passivo a autoaprovação é permitida e fica marcada na auditoria.</p></div>
       </div>
     </section>
   </main>

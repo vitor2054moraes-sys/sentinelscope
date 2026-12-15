@@ -61,6 +61,8 @@ Regras extras:
 | A16 | Segredo em log ou evidência | `Authorization`, `Set-Cookie`, `?token=`, JWT, chave privada, e-mail, CPF | redação antes de gravar auditoria, evidência e resumo | `test_redacao`, `test_passivo_lab` |
 | A17 | Adulteração da auditoria | `UPDATE`/`DELETE` numa linha | gatilhos recusam; cadeia de hash detecta edição | `test_auditoria` |
 | A18 | Site malicioso usando a API local | página aberta no navegador faz `fetch` para `127.0.0.1:8770` ou usa DNS rebinding | API só em 127.0.0.1; confere `Host` e `Origin`; token em cabeçalho (não cookie); sem CORS | `test_api` |
+| A18b | Primeiro acesso tomado por outro | outro programa ou página cria o primeiro usuário antes do adm | só com banco sem usuário e o código do arquivo local (só o hash fica na memória); 5 erros matam o código; usado, o arquivo some; a página de outro site ainda esbarra em `Host`/`Origin`/JSON | `test_app` |
+| A18c | Token vazado pela interface | token guardado no disco do navegador, em cookie ou mandado a outro endereço | token só em `sessionStorage`; uma só chamada de rede, só para `/api/` da mesma origem, sem cookie e sem seguir redirecionamento; CSP `connect-src 'self'` | `test_interface` |
 | A19 | Laboratório exposto na rede | subir com `0.0.0.0` | o laboratório recusa qualquer endereço que não seja loopback | `test_laboratorio` |
 | A20 | Injeção de comando no adaptador | alvo `x; rm -rf` virando argumento | adaptadores desligados; quando existirem, argumentos em lista e alvo só da decisão de escopo | `test_adaptadores` (todos desligados e recusam executar) |
 | A21 | Ferramenta comprometida (cadeia de suprimentos) | imagem trocada | versão e digest fixos, 2+ semanas, container sem privilégio e sem saída | plano de implantação (fase Docker) |

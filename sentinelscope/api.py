@@ -64,10 +64,13 @@ class ApiLocal(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, servico: Servico, porta: int = 8770, host: str = "127.0.0.1",
-                 pasta_interface: Path | None = PASTA_INTERFACE):
+                 pasta_interface: Path | None = PASTA_INTERFACE, laboratorio_url: str | None = None,
+                 arquivo_primeiro_acesso: Path | None = None):
         self.address_family = _familia_loopback(host)
         super().__init__((host, porta), _Manipulador)
         self.servico = servico
+        self.laboratorio_url = laboratorio_url
+        self.arquivo_primeiro_acesso = Path(arquivo_primeiro_acesso) if arquivo_primeiro_acesso else None
         self.pasta_interface = Path(pasta_interface).resolve() if pasta_interface else None
         p = self.server_address[1]
         nomes = ["127.0.0.1", "localhost"] if self.address_family == socket.AF_INET else ["[::1]", "localhost"]
@@ -87,7 +90,11 @@ class ErroHttp(Exception):
 
 ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in (
     ("GET", r"/api/saude", "saude"),
+    ("POST", r"/api/primeiro-acesso", "primeiro_acesso"),
     ("GET", r"/api/eu", "eu"),
+    ("GET", r"/api/usuarios", "listar_usuarios"),
+    ("POST", r"/api/usuarios", "criar_usuario"),
+    ("POST", r"/api/usuarios/([A-Za-z0-9._-]{2,64})/desativar", "desativar_usuario"),
     ("GET", r"/api/ferramentas", "ferramentas"),
     ("GET", r"/api/projetos", "listar_projetos"),
     ("POST", r"/api/projetos", "criar_projeto"),
@@ -95,6 +102,7 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/projetos/(\d+)/escopo", "ver_escopo"),
     ("POST", r"/api/projetos/(\d+)/escopo", "adicionar_item"),
     ("POST", r"/api/projetos/(\d+)/verificar", "verificar_alvo"),
+    ("GET", r"/api/projetos/(\d+)/execucoes", "listar_execucoes"),
     ("POST", r"/api/projetos/(\d+)/execucoes", "solicitar"),
     ("GET", r"/api/projetos/(\d+)/achados", "achados"),
     ("GET", r"/api/execucoes/(\d+)", "ver_execucao"),
@@ -106,7 +114,7 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/auditoria", "auditoria"),
     ("GET", r"/api/auditoria/verificar", "verificar_auditoria"),
 )]
-SEM_TOKEN = {"saude"}
+SEM_TOKEN = {"saude", "primeiro_acesso"}  # o primeiro acesso pede o código do arquivo local, não token
 
 
 class _Manipulador(BaseHTTPRequestHandler):
@@ -277,11 +285,39 @@ class _Manipulador(BaseHTTPRequestHandler):
         return self.server.servico
 
     def r_saude(self, u, c, q):
-        return 200, {"ok": True, "versao": __version__, "modo": "passivo", "testes_ativos": False,
-                     "so_loopback": SO_LOOPBACK}
+        return 200, {"ok": True, "nome": "SentinelScope", "versao": __version__, "modo": "passivo",
+                     "testes_ativos": False, "so_loopback": SO_LOOPBACK,
+                     "primeiro_acesso": self.s.primeiro_acesso_aberto, "laboratorio": self.server.laboratorio_url}
+
+    def r_primeiro_acesso(self, u, c, q):
+        try:
+            usuario, token = self.s.primeiro_acesso(c.get("nome"), c.get("codigo"))
+        except Negado:
+            if not self.s.primeiro_acesso_aberto:
+                self._apagar_codigo()  # o código morreu (erros demais, ou usuário criado por fora)
+            raise
+        self._apagar_codigo()  # o código já foi usado: não fica no disco
+        return 201, {"nome": usuario.nome, "papeis": sorted(usuario.papeis), "token": token}
+
+    def _apagar_codigo(self) -> None:
+        if self.server.arquivo_primeiro_acesso is not None:
+            self.server.arquivo_primeiro_acesso.unlink(missing_ok=True)
 
     def r_eu(self, u, c, q):
         return 200, {"nome": u.nome, "papeis": sorted(u.papeis)}
+
+    def r_listar_usuarios(self, u, c, q):
+        return 200, self.s.listar_usuarios(u)
+
+    def r_criar_usuario(self, u, c, q):
+        papeis = c.get("papeis")
+        if not isinstance(papeis, list):
+            raise ErroHttp(400, "papeis: lista de papéis")
+        usuario, token = self.s.criar_usuario(c.get("nome"), papeis, autor=u)
+        return 201, {"nome": usuario.nome, "papeis": sorted(usuario.papeis), "token": token}
+
+    def r_desativar_usuario(self, u, c, q, nome):
+        return 200, self.s.desativar_usuario(u, nome)
 
     def r_ferramentas(self, u, c, q):
         return 200, [{"id": f.id, "nome": f.nome, "finalidade": f.finalidade, "risco": f.risco, "ligada": f.ligada,
@@ -315,6 +351,9 @@ class _Manipulador(BaseHTTPRequestHandler):
         return 201, self.s.solicitar_execucao(u, int(pid), alvos=c.get("alvos"), confirmacao=c.get("confirmacao"),
                                               limites=c.get("limites"), modo=c.get("modo", "passivo"),
                                               ferramenta=c.get("ferramenta", "checagem-passiva"))
+
+    def r_listar_execucoes(self, u, c, q, pid):
+        return 200, self.s.execucoes(int(pid))
 
     def r_ver_execucao(self, u, c, q, eid):
         return 200, self.s.execucao(int(eid))

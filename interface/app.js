@@ -1,9 +1,8 @@
-// SentinelScope — protótipo. Tudo roda nesta página, com os DADOS FICTÍCIOS de dados-ficticios.js.
-// Nenhuma requisição de rede é feita: não há fetch, XHR nem recurso externo.
+// SentinelScope — interface. Fala só com a API local da mesma origem (/api/...), com o token no cabeçalho
+// Authorization. O token fica em sessionStorage (some quando a janela fecha); nunca no armazenamento permanente nem em cookie.
 "use strict";
 
 (function () {
-  const D = window.DADOS;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const el = (tag, attrs = {}, ...filhos) => {
@@ -16,15 +15,127 @@
     for (const f of filhos) e.append(f);
     return e;
   };
+  const texto = (t) => document.createTextNode(t);
   const SEV = [
     ["critica", "Crítica"], ["alta", "Alta"], ["media", "Média"], ["baixa", "Baixa"], ["informativa", "Informativa"],
   ];
   const ROT_SEV = Object.fromEntries(SEV);
+  const ORDEM_SEV = Object.fromEntries(SEV.map(([id], i) => [id, i]));
   const ROT_STATUS = { aberto: "Aberto", aceito: "Aceito", corrigido: "Corrigido", falso_positivo: "Falso positivo" };
-  const selo = (sev) => el("span", { class: `sev sev-${sev}`, text: ROT_SEV[sev] });
-  const fraseCriacao = () => `Confirmo que tenho autorização por escrito para avaliar os ativos do projeto ${D.projeto.nome}`;
-  const fraseExecucao = () =>
-    `Confirmo que esta execução está dentro do escopo e do período autorizados do projeto ${D.projeto.nome}`;
+  const ROT_ESTADO = {
+    aguardando_aprovacao: "aguardando aprovação", aprovada: "aprovada", recusada: "recusada", executando: "executando",
+    pausada: "pausada", parada: "parada", concluida: "concluída", erro: "erro",
+  };
+  const RODANDO = new Set(["executando", "pausada"]);
+  const selo = (sev) => el("span", { class: `sev sev-${sev}`, text: ROT_SEV[sev] || sev });
+  const fraseCriacao = (nome) => `Confirmo que tenho autorização por escrito para avaliar os ativos do projeto ${nome}`;
+  const normalizar = (t) => t.trim().replace(/\s+/g, " ");
+  const hora = (iso) => (iso ? new Date(iso).toLocaleString("pt-BR") : "—");
+  const paraIso = (local) => new Date(local).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const json = (t, padrao) => { try { return JSON.parse(t); } catch (e) { return padrao; } };
+
+  // ------------------------------------------------------------------ estado
+  const E = {
+    token: sessionStorage.getItem("sentinelscope.token") || "", eu: null, saude: null, projetos: [],
+    pid: Number(sessionStorage.getItem("sentinelscope.projeto")) || null, projeto: null, escopo: { hash: "", itens: [] },
+    achados: [], execucoes: [], ferramentas: [],
+  };
+  const tem = (papel) => !!E.eu && E.eu.papeis.includes(papel);
+  let acompanhar = null;
+
+  // ------------------------------------------------------------------ API (a única porta de rede da página)
+  async function api(metodo, caminho, corpo) {
+    if (!caminho.startsWith("/api/")) throw new Error("caminho fora da API local");
+    const opcoes = { method: metodo, cache: "no-store", credentials: "omit", redirect: "error", headers: {} };
+    if (E.token) opcoes.headers.Authorization = `Bearer ${E.token}`;
+    if (metodo === "POST") {
+      opcoes.headers["Content-Type"] = "application/json";
+      opcoes.body = JSON.stringify(corpo || {});
+    }
+    const r = await fetch(caminho, opcoes);
+    const carga = await r.json().catch(() => ({}));
+    if (r.status === 401 && E.eu) sair("A sessão não vale mais (token inválido ou usuário desativado).");
+    if (!r.ok) throw new Error(carga.erro || `erro ${r.status}`);
+    return carga;
+  }
+  const avisar = (alvo, msg, ok = false) => {
+    const m = typeof alvo === "string" ? $(alvo) : alvo;
+    m.textContent = msg;
+    m.classList.toggle("erro", !!msg && !ok);
+  };
+
+  // ------------------------------------------------------------------ entrada
+  function mostrarEntrada(msg) {
+    $("#app").hidden = true;
+    $("#tela-entrada").hidden = false;
+    $("#form-primeiro").hidden = !(E.saude && E.saude.primeiro_acesso);
+    $("#form-entrar").hidden = false;
+    $("#painel-token").hidden = true;
+    if (msg) avisar("#msg-entrar", msg);
+  }
+  function sair(msg) {
+    E.token = ""; E.eu = null;
+    sessionStorage.removeItem("sentinelscope.token");
+    clearInterval(acompanhar);
+    mostrarEntrada(msg);
+  }
+  async function entrar(token) {
+    E.token = token;
+    try {
+      E.eu = await api("GET", "/api/eu");
+    } catch (e) {
+      E.token = "";
+      throw e;
+    }
+    sessionStorage.setItem("sentinelscope.token", token);
+    $("#tela-entrada").hidden = true;
+    $("#app").hidden = false;
+    $("#e-token").value = "";
+    $("#quem-nome").textContent = E.eu.nome;
+    $("#quem-papeis").textContent = E.eu.papeis.join(", ");
+    aplicarPapeis();
+    await carregarTudo();
+    mostrar();
+    clearInterval(acompanhar);
+    acompanhar = setInterval(acompanharExecucoes, 1500);
+  }
+  $("#form-entrar").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const token = $("#e-token").value.trim();
+    if (!token) { avisar("#msg-entrar", "Cole o token do seu usuário."); return; }
+    try { await entrar(token); avisar("#msg-entrar", "", true); } catch (e) { avisar("#msg-entrar", `Não entrou: ${e.message}.`); }
+  });
+  let tokenNovo = "";
+  $("#form-primeiro").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api("POST", "/api/primeiro-acesso", { nome: $("#p-nome").value.trim(), codigo: $("#p-codigo").value.trim() });
+      tokenNovo = r.token;
+      $("#token-novo").textContent = r.token;
+      $("#form-primeiro").hidden = true;
+      $("#form-entrar").hidden = true;
+      $("#painel-token").hidden = false;
+      avisar("#msg-primeiro", "", true);
+    } catch (e) { avisar("#msg-primeiro", `Recusado: ${e.message}.`); }
+  });
+  const copiar = async (valor, msg) => {
+    try { await navigator.clipboard.writeText(valor); avisar(msg, "Copiado.", true); } catch (e) { avisar(msg, "Não deu para copiar: selecione o texto e copie à mão."); }
+  };
+  $("#b-copiar-token").addEventListener("click", () => copiar(tokenNovo, "#msg-token"));
+  $("#b-guardei").addEventListener("click", async () => {
+    const t = tokenNovo;
+    tokenNovo = "";
+    $("#token-novo").textContent = "";
+    try { await entrar(t); } catch (e) { mostrarEntrada(`Não entrou: ${e.message}.`); }
+  });
+  $("#b-sair").addEventListener("click", () => sair("Você saiu. O token não ficou guardado nesta janela."));
+
+  function aplicarPapeis() {
+    $("#form-autorizacao").hidden = !tem("admin") && !tem("aprovador");
+    $("#form-item").hidden = !tem("admin") && !tem("aprovador");
+    $("#assistente").closest(".painel").hidden = !tem("operador");
+    $("#painel-usuarios").hidden = !tem("admin");
+  }
 
   // ------------------------------------------------------------------ navegação
   const secoes = $$("main > section");
@@ -38,19 +149,72 @@
       if (a.getAttribute("href") === `#${alvo.dataset.rota}`) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
     }
+    if (E.eu && alvo.dataset.rota === "evidencias") evidencias();
+    if (E.eu && alvo.dataset.rota === "auditoria") auditoria();
     $("#conteudo").focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
   window.addEventListener("hashchange", mostrar);
 
+  // ------------------------------------------------------------------ carga
+  async function carregarTudo() {
+    const [saude, projetos, ferramentas] = await Promise.all([api("GET", "/api/saude"), api("GET", "/api/projetos"),
+      api("GET", "/api/ferramentas")]);
+    E.saude = saude; E.projetos = projetos; E.ferramentas = ferramentas;
+    if (!E.projetos.some((p) => p.id === E.pid)) E.pid = E.projetos.length ? E.projetos[E.projetos.length - 1].id : null;
+    faixaEstado(); seletorProjeto(); integracoes();
+    await Promise.all([carregarProjeto(), usuarios()]);
+  }
+  async function carregarProjeto() {
+    if (E.pid) sessionStorage.setItem("sentinelscope.projeto", String(E.pid));
+    if (!E.pid) {
+      E.projeto = null; E.escopo = { hash: "", itens: [] }; E.achados = []; E.execucoes = [];
+    } else {
+      const [p, esc, ach, exs] = await Promise.all([api("GET", `/api/projetos/${E.pid}`),
+        api("GET", `/api/projetos/${E.pid}/escopo`), api("GET", `/api/projetos/${E.pid}/achados`),
+        api("GET", `/api/projetos/${E.pid}/execucoes`)]);
+      E.projeto = p; E.escopo = esc; E.achados = ach; E.execucoes = exs;
+    }
+    desenharProjeto();
+    await Promise.all([atividades(), bloqueios()]);
+  }
+  function desenharProjeto() {
+    const nome = E.projeto ? E.projeto.nome : "Nenhum projeto ainda: crie um em Alvos e escopo";
+    $$("[data-projeto-nome]").forEach((e) => { e.textContent = nome; });
+    $("#w-frase-ajuda").textContent = E.projeto ? `Frase: “${E.projeto.frase_execucao}”` : "Escolha um projeto primeiro.";
+    cartoes(); grafico(); detalheProjeto(); tabelaEscopo(); tabelaExecucoes(); filtrosAchados(); tabelaAchados();
+    quadro(); relatorio();
+    if (!$("#s-evidencias").hidden) evidencias();
+    if (!$("#s-auditoria").hidden) auditoria();
+  }
+  function faixaEstado() {
+    const f = $("#faixa-estado");
+    f.replaceChildren(texto("Modo passivo · testes ativos desligados · conexões só em 127.0.0.1"));
+    if (E.saude.laboratorio) f.append(texto(` · laboratório local em ${E.saude.laboratorio}`));
+    $("#b-escopo-lab").hidden = !E.saude.laboratorio;
+    $("#w-lab").hidden = !E.saude.laboratorio;
+  }
+  function seletorProjeto() {
+    const s = $("#projeto-atual");
+    s.replaceChildren(...E.projetos.map((p) => el("option", { value: String(p.id), text: p.nome, selected: p.id === E.pid })));
+    if (!E.projetos.length) s.append(el("option", { value: "", text: "nenhum projeto" }));
+  }
+  $("#projeto-atual").addEventListener("change", async (ev) => {
+    E.pid = Number(ev.target.value) || null;
+    $("#detalhe-achado").hidden = true;
+    try { await carregarProjeto(); } catch (e) { avisar("#msg-execucoes", e.message); }
+  });
+
   // ------------------------------------------------------------------ visão geral
   function cartoes() {
-    const abertos = D.achados.filter((a) => a.status === "aberto");
+    const abertos = E.achados.filter((a) => a.status === "aberto");
+    const esperando = E.execucoes.filter((x) => x.estado === "aguardando_aprovacao").length;
+    const graves = abertos.filter((a) => a.severidade === "critica" || a.severidade === "alta").length;
     const itens = [
-      ["Projeto ativo", "1", "período até " + D.projeto.fim],
-      ["Itens no escopo", String(D.escopo.length), `${D.escopo.filter((i) => i.efeito === "excluir").length} exclusões`],
-      ["Achados abertos", String(abertos.length), `${abertos.filter((a) => a.sev === "critica").length} críticos`],
-      ["Bloqueios de escopo hoje", String(D.bloqueiosRecentes.length), "nenhuma conexão feita a eles"],
+      ["Projetos", String(E.projetos.length), E.projeto ? `este vai até ${hora(E.projeto.fim)}` : "nenhum ainda"],
+      ["Itens no escopo", String(E.escopo.itens.length), `${E.escopo.itens.filter((i) => i.efeito === "excluir").length} exclusões`],
+      ["Achados abertos", String(abertos.length), `${graves} críticos ou altos`],
+      ["Execuções", String(E.execucoes.length), `${esperando} aguardando aprovação`],
     ];
     $("#cartoes").replaceChildren(...itens.map(([r, v, n]) =>
       el("div", { class: "cartao" }, el("div", { class: "rotulo", text: r }), el("div", { class: "valor", text: v }),
@@ -58,15 +222,15 @@
   }
 
   function grafico() {
-    const NS = "http://www.w3.org/2000/svg";
+    const NS = "http://www.w3.org/2000/svg"; // espaço de nomes do SVG (não é endereço de rede)
     const svg = (tag, attrs = {}) => {
       const e = document.createElementNS(NS, tag);
       for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
       return e;
     };
-    const abertos = D.achados.filter((a) => a.status === "aberto");
+    const abertos = E.achados.filter((a) => a.status === "aberto");
     const total = abertos.length;
-    const dados = SEV.map(([id, rotulo]) => ({ id, rotulo, n: abertos.filter((a) => a.sev === id).length }));
+    const dados = SEV.map(([id, rotulo]) => ({ id, rotulo, n: abertos.filter((a) => a.severidade === id).length }));
     const maximo = Math.max(...dados.map((d) => d.n), 1);
     const passo = maximo <= 5 ? 1 : maximo <= 12 ? 2 : 5;
     const topo = Math.ceil(maximo / passo) * passo;
@@ -75,8 +239,7 @@
     const raiz = svg("svg", { viewBox: `0 0 ${L} ${H}`, "aria-hidden": "true" });
     const x = (v) => rotX + (v / topo) * area;
     for (let v = 0; v <= topo; v += passo) {
-      raiz.append(svg("line", { class: v === 0 ? "linha-base" : "grade-linha", x1: x(v), x2: x(v), y1: cima - 4,
-        y2: H - 18 }));
+      raiz.append(svg("line", { class: v === 0 ? "linha-base" : "grade-linha", x1: x(v), x2: x(v), y1: cima - 4, y2: H - 18 }));
       const t = svg("text", { class: "rot-grade", x: x(v), y: H - 4, "text-anchor": "middle" });
       t.textContent = String(v);
       raiz.append(t);
@@ -120,15 +283,13 @@
       raiz.append(alvo);
     });
     caixa.replaceChildren(raiz, dica);
-    $("#grafico-resumo").textContent = "Achados abertos por severidade: " +
-      dados.map((d) => `${d.rotulo} ${d.n}`).join(", ") + ".";
+    $("#grafico-resumo").textContent = "Achados abertos por severidade: " + dados.map((d) => `${d.rotulo} ${d.n}`).join(", ") + ".";
     const tabela = el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Severidade" }),
       el("th", { class: "num", text: "Achados abertos" }), el("th", { class: "num", text: "Parcela" }))),
-      el("tbody", {}, ...dados.map((d) => el("tr", {}, el("td", {}, selo(d.id)), el("td", { class: "num", text: String(d.n) }),
-        el("td", { class: "num", text: `${total ? Math.round((d.n / total) * 100) : 0}%` })))));
+    el("tbody", {}, ...dados.map((d) => el("tr", {}, el("td", {}, selo(d.id)), el("td", { class: "num", text: String(d.n) }),
+      el("td", { class: "num", text: `${total ? Math.round((d.n / total) * 100) : 0}%` })))));
     $("#grafico-tabela").replaceChildren(tabela);
   }
-
   $("#alternar-tabela").addEventListener("click", (ev) => {
     const tabela = $("#grafico-tabela");
     tabela.hidden = !tabela.hidden;
@@ -137,114 +298,112 @@
     ev.currentTarget.textContent = tabela.hidden ? "Ver como tabela" : "Ver como gráfico";
   });
 
-  function atividades() {
-    $("#atividades").replaceChildren(...D.atividades.map((a) =>
-      el("li", {}, el("time", { text: a.hora }), el("span", { text: a.texto }))));
+  async function atividades() {
+    const q = E.pid ? `?projeto=${E.pid}&limite=12` : "?limite=12";
+    const lista = await api("GET", `/api/auditoria${q}`).catch(() => []);
+    $("#atividades").replaceChildren(...(lista.length ? lista.map((a) => el("li", {},
+      el("time", { text: new Date(a.horario).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) }),
+      el("span", { text: `${a.usuario} · ${a.acao} · ${a.resultado}` }))) : [el("li", { text: "Nada registrado ainda." })]));
   }
 
   // ------------------------------------------------------------------ alvos e escopo
-  function tabelaEscopo() {
-    $("#tabela-escopo").replaceChildren(...D.escopo.map((i) => el("tr", {},
-      el("td", {}, el("span", { class: `estado ${i.efeito === "excluir" ? "bloqueado" : "ok"}`,
-        text: i.efeito === "excluir" ? "Excluído" : "Incluído" })),
-      el("td", { text: i.tipo }), el("td", { class: "mono", text: i.valor }), el("td", { text: i.obs || "—" }))));
-    $("#tabela-bloqueios").replaceChildren(...D.bloqueiosRecentes.map((b) => el("tr", {},
-      el("td", { class: "mono", text: b.alvo }), el("td", {}, el("span", { class: "estado bloqueado", text: "Bloqueado" }),
-        document.createTextNode(" " + b.motivo)))));
-  }
-
-  // Amostra das regras do validador (o validador de verdade é sentinelscope/escopo.py).
-  const SUFIXOS = ["com", "net", "org", "br", "com.br", "gov.br", "org.br", "net.br", "co.uk", "github.io", "example"];
-  const PRIVADAS = [/^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^127\./];
-  function checarItem(efeito, tipo, valor) {
-    const v = valor.trim().toLowerCase();
-    if (!v) return "valor vazio";
-    if (/[\s\\%]/.test(v) || v.includes("@")) return "caractere proibido (espaço, barra invertida, %, ou usuario@host)";
-    const ipCanonico = (s) => /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(s);
-    if (efeito === "excluir") return null; // exclusão larga é permitida: só bloqueia mais
-    if (tipo === "curinga") {
-      if (!/^\*\.[a-z0-9.-]+$/.test(v)) return "curinga só na forma *.dominio";
-      if (SUFIXOS.includes(v.slice(2)) || !v.slice(2).includes(".")) return "curinga largo demais (sufixo público)";
-    }
-    if (tipo === "ip" && !ipCanonico(v)) return "IP em notação não canônica ou inválida (decimal, octal, hexadecimal)";
-    if (tipo === "rede") {
-      const [ip, pref] = v.split("/");
-      if (!ipCanonico(ip || "") || !/^\d+$/.test(pref || "")) return "rede inválida (use a forma a.b.c.d/nn)";
-      const privada = PRIVADAS.some((r) => r.test(ip));
-      if (Number(pref) < (privada ? 16 : 24)) return `rede ${privada ? "privada" : "pública"} larga demais (mínimo /${privada ? 16 : 24})`;
-      if (/^(0|169\.254|22[4-9]|23\d|24\d|25[0-5])\./.test(ip)) return "faixa sempre proibida (inclui metadados de nuvem)";
-    }
-    if (tipo === "porta") {
-      const m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(v);
-      if (!m) return "porta ou faixa inválida";
-      const a = Number(m[1]), b = Number(m[2] || m[1]);
-      if (a < 1 || b > 65535 || b < a) return "faixa de portas inválida";
-      if (b - a + 1 > 100) return "faixa de portas larga demais (máximo 100)";
-    }
-    if (tipo === "dominio" && (ipCanonico(v) || /^\d+$/.test(v))) return "isto é um IP: use o tipo IP";
-    if (tipo === "url" && !/^https?:\/\/[a-z0-9.[\]:-]+(\/[^?#]*)?$/.test(v)) return "URL precisa ser http(s)://host/caminho, sem consulta";
-    return null;
-  }
-
-  $("#form-item").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const efeito = $("#i-efeito").value, tipo = $("#i-tipo").value, valor = $("#i-valor").value;
-    const erro = checarItem(efeito, tipo, valor);
-    const msg = $("#msg-item");
-    if (erro) {
-      msg.textContent = `Recusado: ${erro}.`;
-      return;
-    }
-    D.escopo.push({ efeito, tipo, valor: valor.trim().toLowerCase(), obs: "adicionado no protótipo (não salvo)" });
-    tabelaEscopo();
-    msg.textContent = "Item adicionado só nesta página (protótipo: nada é salvo).";
-    $("#i-valor").value = "";
+  const SEM_NOME = "Dê um nome ao projeto para ver a frase.";
+  $("#a-nome").addEventListener("input", () => {
+    const nome = normalizar($("#a-nome").value);
+    $("#a-frase-ajuda").textContent = nome ? `Frase: “${fraseCriacao(nome)}”` : SEM_NOME;
   });
-
-  $("#form-autorizacao").addEventListener("submit", (ev) => {
+  $("#a-frase-ajuda").textContent = SEM_NOME;
+  $("#form-autorizacao").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const msg = $("#msg-autorizacao");
-    const faltando = [["#a-resp", "responsável"], ["#a-ref", "documento"], ["#a-ini", "início"], ["#a-fim", "fim"],
-      ["#a-obj", "objetivo"]].filter(([s]) => !$(s).value.trim()).map(([, n]) => n);
-    if (faltando.length) { msg.textContent = `Faltam: ${faltando.join(", ")}.`; return; }
-    if ($("#a-ini").value >= $("#a-fim").value) { msg.textContent = "O início precisa ser antes do fim."; return; }
-    if ($("#a-frase").value.trim().replace(/\s+/g, " ") !== fraseCriacao()) {
-      msg.textContent = "Sem a confirmação exata, o projeto não é criado.";
-      return;
-    }
-    msg.textContent = "Autorização conferida (protótipo: nada é salvo).";
+    if (!$("#a-ini").value || !$("#a-fim").value) { avisar(msg, "Defina o início e o fim do período."); return; }
+    try {
+      const p = await api("POST", "/api/projetos", {
+        nome: $("#a-nome").value, responsavel: $("#a-resp").value, objetivo: $("#a-obj").value,
+        autorizacao_ref: $("#a-ref").value, inicio: paraIso($("#a-ini").value), fim: paraIso($("#a-fim").value),
+        confirmacao: $("#a-frase").value,
+      });
+      E.pid = p.id;
+      $("#form-autorizacao").reset();
+      $("#a-frase-ajuda").textContent = SEM_NOME;
+      await carregarTudo();
+      avisar(msg, `Projeto “${p.nome}” registrado e escolhido.`, true);
+    } catch (e) { avisar(msg, `Recusado: ${e.message}.`); }
   });
-
-  // ------------------------------------------------------------------ descoberta
-  function tabelaAtivos() {
-    $("#tabela-ativos").replaceChildren(...D.ativos.map((a, i) => {
-      const estado = el("span", { class: `estado ${a.estado === "bloqueado" ? "bloqueado" : a.estado === "aprovado" ? "ok" : ""}`,
-        text: { proposto: "Proposto", aprovado: "Aprovado", rejeitado: "Rejeitado", bloqueado: "Bloqueado pelo escopo" }[a.estado] });
-      let acao;
-      if (a.estado === "proposto") {
-        const ap = el("button", { type: "button", text: "Aprovar" });
-        const rj = el("button", { type: "button", text: "Rejeitar" });
-        ap.addEventListener("click", () => { D.ativos[i].estado = "aprovado"; tabelaAtivos(); passoAtivos(); });
-        rj.addEventListener("click", () => { D.ativos[i].estado = "rejeitado"; tabelaAtivos(); });
-        acao = el("div", { class: "botoes" }, ap, rj);
-      } else {
-        acao = document.createTextNode(a.motivo || "—");
+  function detalheProjeto() {
+    const dl = $("#detalhe-projeto");
+    if (!E.projeto) { dl.replaceChildren(el("dt", { text: "Projeto" }), el("dd", { text: "nenhum ainda" })); return; }
+    const p = E.projeto;
+    const agora = new Date();
+    const vigente = p.estado === "ativo" && new Date(p.inicio) <= agora && agora < new Date(p.fim);
+    dl.replaceChildren(...[["Nome", p.nome], ["Responsável", p.responsavel], ["Autorização", p.autorizacao_ref],
+      ["Período", `${hora(p.inicio)} a ${hora(p.fim)}`], ["Objetivo", p.objetivo]].flatMap(([r, v]) =>
+      [el("dt", { text: r }), el("dd", { text: v })]),
+    el("dt", { text: "Situação" }), el("dd", {}, el("span", { class: `estado ${vigente ? "ok" : "bloqueado"}`,
+      text: vigente ? "dentro do período" : "fora do período: nada executa" })));
+  }
+  function tabelaEscopo() {
+    const itens = E.escopo.itens;
+    $("#tabela-escopo").replaceChildren(...(itens.length ? itens.map((i) => el("tr", {},
+      el("td", {}, el("span", { class: `estado ${i.efeito === "excluir" ? "bloqueado" : "ok"}`,
+        text: i.efeito === "excluir" ? "Excluído" : "Incluído" })),
+      el("td", { text: i.tipo }), el("td", { class: "mono", text: i.valor }))) :
+      [el("tr", {}, el("td", { colspan: "3", text: E.projeto ? "Escopo vazio: tudo é bloqueado." : "Escolha ou crie um projeto." }))]));
+    $("#hash-escopo").textContent = E.escopo.hash
+      ? `Hash do escopo: ${E.escopo.hash.slice(0, 16)}… (mudar o escopo invalida pedidos já aprovados)` : "";
+  }
+  async function adicionarItem(efeito, tipo, valor, observacao) {
+    if (!E.pid) throw new Error("escolha ou crie um projeto primeiro");
+    return api("POST", `/api/projetos/${E.pid}/escopo`, { efeito, tipo, valor, observacao });
+  }
+  $("#form-item").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      const item = await adicionarItem($("#i-efeito").value, $("#i-tipo").value, $("#i-valor").value, $("#i-obs").value);
+      $("#i-valor").value = "";
+      $("#i-obs").value = "";
+      await carregarProjeto();
+      avisar("#msg-item", `Adicionado: ${item.efeito} ${item.tipo} ${item.valor}.`, true);
+    } catch (e) { avisar("#msg-item", `Recusado: ${e.message}.`); }
+  });
+  $("#b-escopo-lab").addEventListener("click", async () => {
+    const u = new URL(E.saude.laboratorio);
+    const feitos = [];
+    try {
+      for (const [tipo, valor] of [["ip", u.hostname], ["porta", u.port]]) {
+        if (E.escopo.itens.some((i) => i.efeito === "incluir" && i.tipo === tipo && i.valor === valor)) continue;
+        await adicionarItem("incluir", tipo, valor, "laboratório local do SentinelScope");
+        feitos.push(`${tipo} ${valor}`);
       }
-      return el("tr", {}, el("td", { class: "mono", text: a.valor }), el("td", { class: "mono", text: a.ips }),
-        el("td", { text: a.origem }), el("td", {}, estado), el("td", {}, acao));
-    }));
+      await carregarProjeto();
+      avisar("#msg-item", feitos.length ? `Incluídos: ${feitos.join(" e ")}.` : "O laboratório já estava no escopo.", true);
+    } catch (e) { avisar("#msg-item", `Recusado: ${e.message}.`); }
+  });
+  const conferir = (url) => api("POST", `/api/projetos/${E.pid}/verificar`, { url });
+  $("#form-conferir").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!E.pid) { avisar("#msg-conferir", "Escolha ou crie um projeto primeiro."); return; }
+    try {
+      const d = await conferir($("#c-url").value.trim());
+      avisar("#msg-conferir", d.permitido ? `Permitido: ${d.motivo}.` : `Bloqueado: ${d.motivo}.`, d.permitido);
+      await bloqueios();
+    } catch (e) { avisar("#msg-conferir", `Recusado: ${e.message}.`); }
+  });
+  async function bloqueios() {
+    if (!E.pid) { $("#tabela-bloqueios").replaceChildren(); return; }
+    const lista = (await api("GET", `/api/auditoria?projeto=${E.pid}&limite=200`).catch(() => []))
+      .filter((a) => a.resultado === "bloqueado" || a.resultado === "negado").slice(0, 15);
+    $("#tabela-bloqueios").replaceChildren(...(lista.length ? lista.map((a) => el("tr", {},
+      el("td", { class: "mono", text: hora(a.horario) }), el("td", { class: "mono", text: a.acao }),
+      el("td", {}, el("span", { class: "estado bloqueado", text: a.resultado }),
+        texto(" " + (json(a.detalhes_json, {}).motivo || "")))))
+      : [el("tr", {}, el("td", { colspan: "3", text: "Nenhuma recusa registrada." }))]));
   }
 
-  // ------------------------------------------------------------------ assistente e execução simulada
+  // ------------------------------------------------------------------ pedido de execução
   let passo = 1;
-  const PASSOS = 6;
-  function passoAtivos() {
-    const aprovados = D.ativos.filter((a) => a.estado === "aprovado");
-    $("#w-ativos").replaceChildren(...aprovados.map((a) =>
-      el("label", { class: "opcao" }, el("input", { type: "checkbox", checked: true, value: a.valor }),
-        document.createTextNode(`${a.valor} (${a.ips})`))),
-    el("p", { class: "ajuda", text: "Ativos propostos, rejeitados ou bloqueados pelo escopo não aparecem aqui." }));
-  }
+  const PASSOS = 4;
+  const alvosDigitados = () => $("#w-alvos").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   function atualizarPassos() {
     $$(".passo").forEach((p) => { p.hidden = Number(p.dataset.passo) !== passo; });
     $$("#passos li").forEach((li, i) => {
@@ -253,189 +412,376 @@
       li.classList.toggle("feito", i + 1 < passo);
     });
     $("#w-voltar").disabled = passo === 1;
-    $("#w-avancar").textContent = passo === PASSOS ? "Enviar para aprovação e simular" : "Avançar";
+    $("#w-avancar").textContent = passo === PASSOS ? "Enviar para aprovação" : "Avançar";
   }
-  function conferirPasso() {
-    if (passo === 2 && !$$("#w-ativos input:checked").length) return "escolha pelo menos um ativo aprovado";
-    if (passo === 4) {
-      const tetos = [["#w-taxa", 10], ["#w-conc", 4], ["#w-total", 5000], ["#w-alvo", 500], ["#w-dur", 60]];
-      for (const [s, teto] of tetos) {
-        const v = Number($(s).value);
-        if (!(v > 0)) return "todo limite precisa ser maior que zero";
-        if (v > teto) return `valor acima do teto (${teto}) é recusado, não ajustado`;
-      }
+  async function conferirAlvos() {
+    const saida = $("#w-conferencia");
+    saida.replaceChildren();
+    let bloqueados = 0;
+    for (const url of alvosDigitados()) {
+      const d = await conferir(url);
+      if (!d.permitido) bloqueados += 1;
+      saida.append(el("li", { class: d.permitido ? "" : "bloqueado",
+        text: `${d.permitido ? "Permitido" : "Bloqueado"}: ${url} — ${d.motivo}` }));
     }
-    if (passo === 5 && (!$("#w-ini").value || !$("#w-fim").value || $("#w-ini").value >= $("#w-fim").value))
-      return "defina a janela com início antes do fim";
-    if (passo === 6) {
-      if ($("#w-frase").value.trim().replace(/\s+/g, " ") !== fraseExecucao()) return "a confirmação não confere: nada é executado";
-      if (!$("#w-just").value.trim()) return "a aprovação precisa de justificativa";
+    return bloqueados;
+  }
+  $("#w-conferir").addEventListener("click", async () => {
+    if (!E.pid) { avisar("#msg-assistente", "Escolha ou crie um projeto primeiro."); return; }
+    try { await conferirAlvos(); avisar("#msg-assistente", "", true); } catch (e) { avisar("#msg-assistente", e.message); }
+  });
+  $("#w-lab").addEventListener("click", () => {
+    const base = E.saude.laboratorio.replace(/\/$/, "");
+    $("#w-alvos").value = ["/", "/sobre", "/erro", "/antigo"].map((c) => base + c).join("\n");
+  });
+  function limites() {
+    return {
+      taxa_por_segundo: Number($("#w-taxa").value), concorrencia: Number($("#w-conc").value),
+      requisicoes_total: Number($("#w-total").value), requisicoes_por_alvo: Number($("#w-alvo").value),
+      duracao_s: Number($("#w-dur").value) * 60, tempo_limite_s: Number($("#w-tempo").value),
+    };
+  }
+  async function conferirPasso() {
+    if (!E.pid) return "escolha ou crie um projeto primeiro";
+    if (passo === 1) {
+      if (!alvosDigitados().length) return "escreva pelo menos uma URL";
+      const bloqueados = await conferirAlvos();
+      if (bloqueados) return `${bloqueados} alvo(s) fora do escopo: tire da lista ou ajuste o escopo`;
     }
+    if (passo === 3) {
+      const l = limites();
+      if (![l.concorrencia, l.requisicoes_total, l.requisicoes_por_alvo].every(Number.isInteger))
+        return "concorrência e contagens de requisições precisam ser inteiras";
+      if (Object.values(l).some((v) => !(v > 0))) return "todo limite precisa ser maior que zero";
+    }
+    if (passo === 4 && normalizar($("#w-frase").value) !== E.projeto.frase_execucao) return "a confirmação não confere: nada é pedido";
     return null;
   }
-  $("#w-voltar").addEventListener("click", () => { passo = Math.max(1, passo - 1); $("#msg-assistente").textContent = ""; atualizarPassos(); });
-  $("#w-avancar").addEventListener("click", () => {
-    const erro = conferirPasso();
-    $("#msg-assistente").textContent = erro ? `Não dá para seguir: ${erro}.` : "";
+  $("#w-voltar").addEventListener("click", () => {
+    passo = Math.max(1, passo - 1);
+    avisar("#msg-assistente", "", true);
+    atualizarPassos();
+  });
+  $("#w-avancar").addEventListener("click", async () => {
+    let erro;
+    try { erro = await conferirPasso(); } catch (e) { erro = e.message; }
+    avisar("#msg-assistente", erro ? `Não dá para seguir: ${erro}.` : "", !erro);
     if (erro) return;
     if (passo < PASSOS) { passo += 1; atualizarPassos(); return; }
-    $("#msg-assistente").textContent = "Aprovado por Carla Lima (fictícia). Simulação iniciada — nenhuma requisição real.";
-    simular();
+    try {
+      const ex = await api("POST", `/api/projetos/${E.pid}/execucoes`, {
+        alvos: alvosDigitados(), confirmacao: $("#w-frase").value, limites: limites(), modo: "passivo",
+      });
+      passo = 1;
+      atualizarPassos();
+      $("#w-frase").value = "";
+      $("#w-conferencia").replaceChildren();
+      E.execucoes = await api("GET", `/api/projetos/${E.pid}/execucoes`);
+      desenharProjeto();
+      avisar("#msg-assistente", `Execução #${ex.id} pedida: agora aguarda aprovação (lista abaixo).`, true);
+    } catch (e) { avisar("#msg-assistente", `Recusado: ${e.message}.`); }
   });
 
-  let temporizador = null, indice = 0, pausada = false;
-  function simular() {
-    clearInterval(temporizador);
-    indice = 0; pausada = false;
-    $("#painel-execucao").hidden = false;
-    $("#eventos").replaceChildren();
-    $("#estado-execucao").textContent = "executando";
-    $("#b-pausar").disabled = false; $("#b-retomar").disabled = true; $("#b-parar").disabled = false;
-    temporizador = setInterval(() => {
-      if (pausada) return;
-      const [tipo, texto] = D.eventosExecucao[indice];
-      $("#eventos").append(el("li", { class: tipo === "bloqueado" ? "bloqueado" : "", text: texto }));
-      indice += 1;
-      const pct = Math.round((indice / D.eventosExecucao.length) * 100);
-      $("#barra-progresso").style.width = `${pct}%`;
-      $(".progresso").setAttribute("aria-valuenow", String(pct));
-      if (indice >= D.eventosExecucao.length) terminar("concluída");
-    }, 900);
+  // ------------------------------------------------------------------ execuções
+  function tabelaExecucoes() {
+    const corpo = $("#tabela-execucoes");
+    if (!E.execucoes.length) {
+      corpo.replaceChildren(el("tr", {}, el("td", { colspan: "6", text: "Nenhuma execução neste projeto." })));
+      return;
+    }
+    corpo.replaceChildren(...E.execucoes.map((x) => {
+      const alvos = json(x.alvos_json, []);
+      const r = json(x.resumo_json, {});
+      const andamento = x.progresso ? `${x.progresso.requisicoes} requisição(ões) até agora`
+        : r.requisicoes != null ? `${r.requisicoes} req · ${r.achados} achados · ${r.bloqueios} bloqueios${r.parada ? " · " + r.parada : ""}` : "—";
+      const acoes = el("div", { class: "botoes" });
+      const botao = (rot, fn, classe) => {
+        const b = el("button", { type: "button", text: rot, class: classe || "" });
+        b.addEventListener("click", fn);
+        acoes.append(b);
+      };
+      if (x.estado === "aguardando_aprovacao" && tem("aprovador")) {
+        const just = el("input", { "aria-label": `Justificativa da decisão da execução ${x.id}`,
+          placeholder: "justificativa (obrigatória)", autocomplete: "off" });
+        acoes.append(just);
+        botao("Aprovar", () => decidir(x.id, "aprovada", just.value));
+        botao("Recusar", () => decidir(x.id, "recusada", just.value), "perigo");
+      }
+      if (x.estado === "aprovada" && tem("operador")) botao("Iniciar", () => controlar(x.id, "iniciar"), "primario");
+      if (x.estado === "executando") botao("Pausar", () => controlar(x.id, "pausar"));
+      if (x.estado === "pausada") botao("Retomar", () => controlar(x.id, "retomar"));
+      if (RODANDO.has(x.estado)) botao("Parar", () => controlar(x.id, "parar"), "perigo");
+      const cls = ["concluida", "aprovada"].includes(x.estado) ? "ok" : ["recusada", "parada", "erro"].includes(x.estado) ? "bloqueado" : "";
+      return el("tr", {}, el("td", { text: `#${x.id}` }), el("td", { class: "mono", text: hora(x.solicitada_em) }),
+        el("td", { class: "mono lista-alvos", text: alvos.join("\n") }),
+        el("td", {}, el("span", { class: `estado ${cls}`, text: ROT_ESTADO[x.estado] || x.estado })),
+        el("td", { text: andamento }), el("td", {}, acoes));
+    }));
   }
-  function terminar(estado) {
-    clearInterval(temporizador);
-    $("#estado-execucao").textContent = estado;
-    $("#b-pausar").disabled = true; $("#b-retomar").disabled = true; $("#b-parar").disabled = true;
+  async function decidir(eid, decisao, justificativa) {
+    try {
+      await api("POST", `/api/execucoes/${eid}/decisao`, { decisao, justificativa });
+      await recarregarExecucoes();
+      avisar("#msg-execucoes", `Execução #${eid} ${decisao}.`, true);
+    } catch (e) { avisar("#msg-execucoes", `Recusado: ${e.message}.`); }
   }
-  $("#b-pausar").addEventListener("click", () => {
-    pausada = true; $("#estado-execucao").textContent = "pausada";
-    $("#b-pausar").disabled = true; $("#b-retomar").disabled = false;
-    $("#eventos").append(el("li", { text: "Pausada pelo operador: nenhuma requisição nova começa." }));
-  });
-  $("#b-retomar").addEventListener("click", () => {
-    pausada = false; $("#estado-execucao").textContent = "executando";
-    $("#b-pausar").disabled = false; $("#b-retomar").disabled = true;
-  });
-  $("#b-parar").addEventListener("click", () => {
-    $("#eventos").append(el("li", { class: "bloqueado", text: "PARADA imediata pelo operador; registrada na auditoria." }));
-    terminar("parada");
-  });
+  async function controlar(eid, acao) {
+    try {
+      await api("POST", `/api/execucoes/${eid}/${acao}`, {});
+      await recarregarExecucoes();
+      avisar("#msg-execucoes", {
+        iniciar: `Execução #${eid} iniciada.`, pausar: `Execução #${eid} pausada: nada novo começa.`,
+        retomar: `Execução #${eid} retomada.`, parar: `Execução #${eid} parada.`,
+      }[acao], true);
+    } catch (e) { avisar("#msg-execucoes", `Recusado: ${e.message}.`); }
+  }
+  async function recarregarExecucoes() {
+    if (!E.pid) return;
+    const pid = E.pid;
+    const exs = await api("GET", `/api/projetos/${pid}/execucoes`);
+    const ach = await api("GET", `/api/projetos/${pid}/achados`);
+    if (pid !== E.pid) return; // trocou de projeto no meio
+    E.execucoes = exs;
+    E.achados = ach;
+    desenharProjeto();
+    await atividades();
+  }
+  $("#b-atualizar-execucoes").addEventListener("click", () => recarregarExecucoes().catch((e) => avisar("#msg-execucoes", e.message)));
+  let rodavaAntes = false;
+  function acompanharExecucoes() {
+    const rodando = !!E.eu && E.execucoes.some((x) => RODANDO.has(x.estado));
+    // mais uma volta depois de terminar, para trazer o resumo e os achados finais
+    if (rodando || rodavaAntes) recarregarExecucoes().catch(() => {});
+    rodavaAntes = rodando;
+  }
 
   // ------------------------------------------------------------------ achados
   function filtrosAchados() {
-    const ativos = [...new Set(D.achados.map((a) => a.ativo))].sort();
-    $("#f-ativo").append(...ativos.map((a) => el("option", { value: a, text: a })));
-    for (const s of ["#f-sev", "#f-ativo", "#f-status"]) $(s).addEventListener("change", tabelaAchados);
+    const atual = $("#f-ativo").value;
+    const ativos = [...new Set(E.achados.map((a) => a.ativo))].sort();
+    $("#f-ativo").replaceChildren(el("option", { value: "", text: "Todos" }),
+      ...ativos.map((a) => el("option", { value: a, text: a, selected: a === atual })));
   }
+  for (const s of ["#f-sev", "#f-ativo", "#f-status"]) $(s).addEventListener("change", () => tabelaAchados());
   function tabelaAchados() {
     const fs = $("#f-sev").value, fa = $("#f-ativo").value, ft = $("#f-status").value;
-    const ordem = Object.fromEntries(SEV.map(([id], i) => [id, i]));
-    const lista = D.achados.filter((a) => (!fs || a.sev === fs) && (!fa || a.ativo === fa) && (!ft || a.status === ft))
-      .sort((a, b) => ordem[a.sev] - ordem[b.sev] || a.id - b.id);
-    $("#tabela-achados").replaceChildren(...lista.map((a) => {
-      const tr = el("tr", { class: "clicavel", tabindex: "0" }, el("td", {}, selo(a.sev)), el("td", { text: `#${a.id} ${a.titulo}` }),
-        el("td", { class: "mono", text: a.ativo }), el("td", { text: a.ferramenta }),
-        el("td", {}, el("span", { class: "estado", text: ROT_STATUS[a.status] })));
+    const lista = E.achados.filter((a) => (!fs || a.severidade === fs) && (!fa || a.ativo === fa) && (!ft || a.status === ft))
+      .sort((a, b) => ORDEM_SEV[a.severidade] - ORDEM_SEV[b.severidade] || a.id - b.id);
+    $("#tabela-achados").replaceChildren(...(lista.length ? lista.map((a) => {
+      const tr = el("tr", { class: "clicavel", tabindex: "0" }, el("td", {}, selo(a.severidade)),
+        el("td", { text: `#${a.id} ${a.titulo}` }), el("td", { class: "mono", text: a.ativo }),
+        el("td", { class: "mono", text: a.regra_id }), el("td", {}, el("span", { class: "estado", text: ROT_STATUS[a.status] })));
       const abrir = () => detalhe(a);
       tr.addEventListener("click", abrir);
       tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); abrir(); } });
       return tr;
-    }));
+    }) : [el("tr", {}, el("td", { colspan: "5",
+      text: E.achados.length ? "Nenhum achado com esses filtros." : "Nenhum achado ainda: rode uma varredura." }))]));
   }
-  function evidenciaComMarcas(texto) {
+  const MARCA = /(\[[A-Z ]*REDIGIDO\])/;
+  function evidenciaComMarcas(conteudo) {
     const pre = el("pre", { class: "evidencia" });
-    texto.split(/(\[REDIGIDO\])/).forEach((parte) =>
-      pre.append(parte === "[REDIGIDO]" ? el("span", { class: "redigido", text: "[REDIGIDO]" }) : document.createTextNode(parte)));
+    conteudo.split(MARCA).forEach((parte) =>
+      pre.append(/^\[[A-Z ]*REDIGIDO\]$/.test(parte) ? el("span", { class: "redigido", text: parte }) : texto(parte)));
     return pre;
   }
-  function detalhe(a) {
+  async function detalhe(a) {
     const caixa = $("#detalhe-achado");
     const status = el("select", { id: "d-status" }, ...Object.entries(ROT_STATUS).map(([v, r]) =>
       el("option", { value: v, text: r, selected: v === a.status })));
     const just = el("input", { id: "d-just", autocomplete: "off" });
     const msg = el("p", { class: "mensagem", role: "status" });
     const salvar = el("button", { type: "button", text: "Salvar status" });
-    salvar.addEventListener("click", () => {
-      if (!just.value.trim()) { msg.textContent = "Toda mudança de status exige justificativa."; return; }
-      a.status = status.value;
-      msg.textContent = `Status alterado para “${ROT_STATUS[a.status]}” (protótipo: só nesta página; no app vai para a auditoria).`;
-      tabelaAchados(); grafico(); cartoes();
+    salvar.addEventListener("click", async () => {
+      try {
+        const novo = await api("POST", `/api/achados/${a.id}/status`, { status: status.value, justificativa: just.value });
+        Object.assign(a, novo);
+        avisar(msg, `Status alterado para “${ROT_STATUS[a.status]}” (registrado na auditoria).`, true);
+        tabelaAchados(); grafico(); cartoes(); quadro(); relatorio();
+      } catch (e) { avisar(msg, `Recusado: ${e.message}.`); }
     });
     const dl = el("dl", { class: "detalhe" });
-    for (const [r, v] of [["Severidade", selo(a.sev)], ["Confiança", a.confianca], ["Ativo", a.ativo], ["Local", a.local],
-      ["Ferramenta", a.ferramenta], ["Impacto", a.impacto], ["Recomendação", a.recomendacao], ["Limitações", a.limitacoes]]) {
-      dl.append(el("dt", { text: r }), el("dd", {}, typeof v === "string" ? document.createTextNode(v) : v));
+    for (const [r, v] of [["Severidade", selo(a.severidade)], ["Confiança", a.confianca], ["Ativo", a.ativo],
+      ["Local", a.local], ["Regra", a.regra_id], ["Descrição", a.descricao], ["Impacto", a.impacto],
+      ["Recomendação", a.recomendacao], ["Limitações", a.limitacoes], ["Justificativa do status", a.status_justificativa || "—"]]) {
+      dl.append(el("dt", { text: r }), el("dd", {}, typeof v === "string" ? texto(v) : v));
     }
-    caixa.replaceChildren(el("h2", { text: `#${a.id} ${a.titulo}` }), dl, el("h3", { text: "Evidência (redigida)" }),
-      evidenciaComMarcas(a.evidencia),
+    const evid = el("div", {}, el("p", { class: "ajuda", text: "Carregando a evidência…" }));
+    const podeDecidir = tem("aprovador") || tem("operador");
+    caixa.replaceChildren(el("h2", { text: `#${a.id} ${a.titulo}` }), dl, el("h3", { text: "Evidência (redigida)" }), evid,
       el("div", { class: "aviso", text: "Possível falso positivo: confira a evidência e as limitações antes de priorizar." }),
-      el("div", { class: "campos" }, el("div", {}, el("label", { for: "d-status", text: "Status" }), status),
+      ...(podeDecidir ? [el("div", { class: "campos" }, el("div", {}, el("label", { for: "d-status", text: "Status" }), status),
         el("div", {}, el("label", { for: "d-just", text: "Justificativa (obrigatória)" }), just)),
-      el("div", { class: "botoes" }, salvar), msg);
+      el("div", { class: "botoes" }, salvar), msg] : []));
     caixa.hidden = false;
     caixa.focus();
+    try {
+      const lista = await api("GET", `/api/achados/${a.id}/evidencias`);
+      evid.replaceChildren(...(lista.length ? lista.map((e) => el("div", {}, evidenciaComMarcas(e.conteudo_redigido),
+        el("p", { class: "ajuda", text: `sha256 ${e.sha256.slice(0, 16)}… · retida até ${hora(e.reter_ate)}` })))
+        : [el("p", { text: "Sem evidência gravada." })]));
+    } catch (e) { evid.replaceChildren(el("p", { class: "mensagem erro", text: e.message })); }
   }
 
   // ------------------------------------------------------------------ evidências, remediação, relatórios, integrações, auditoria
-  function evidencias() {
-    $("#lista-evidencias").replaceChildren(...D.achados.slice(0, 7).map((a) => el("div", { class: "painel" },
-      el("h3", {}, selo(a.sev), document.createTextNode(` #${a.id} ${a.titulo}`)),
-      el("p", { class: "ajuda", text: `${a.ferramenta} · ${a.ativo} · retida por 90 dias` }), evidenciaComMarcas(a.evidencia))));
+  const MAX_EVIDENCIAS = 30;
+  async function evidencias() {
+    const caixa = $("#lista-evidencias");
+    if (!E.achados.length) {
+      caixa.replaceChildren(el("div", { class: "painel" }, el("p", { text: "Nenhuma evidência: o projeto ainda não tem achados." })));
+      return;
+    }
+    const lista = [...E.achados].sort((a, b) => ORDEM_SEV[a.severidade] - ORDEM_SEV[b.severidade] || a.id - b.id)
+      .slice(0, MAX_EVIDENCIAS);
+    const blocos = await Promise.all(lista.map(async (a) => {
+      const evs = await api("GET", `/api/achados/${a.id}/evidencias`).catch(() => []);
+      return el("div", { class: "painel" }, el("h3", {}, selo(a.severidade), texto(` #${a.id} ${a.titulo}`)),
+        el("p", { class: "ajuda", text: `${a.local} · ${ROT_STATUS[a.status]}` }),
+        ...(evs.length ? evs.map((e) => evidenciaComMarcas(e.conteudo_redigido)) : [el("p", { text: "Sem evidência gravada." })]));
+    }));
+    if (E.achados.length > MAX_EVIDENCIAS) {
+      blocos.push(el("p", { class: "ajuda",
+        text: `Mostrando ${MAX_EVIDENCIAS} de ${E.achados.length} achados (os mais graves primeiro). Os demais estão em Achados.` }));
+    }
+    caixa.replaceChildren(...blocos);
   }
   function quadro() {
-    $("#quadro").replaceChildren(...["a fazer", "em andamento", "feito"].map((c) => el("div", { class: "coluna-quadro" },
-      el("h3", { text: c[0].toUpperCase() + c.slice(1) }),
-      ...D.remediacoes.filter((r) => r.coluna === c).map((r) => {
-        const t = el("div", { class: "tarefa" }, el("strong", { text: r.titulo }),
-          el("div", { class: "ajuda", text: `${r.responsavel} · ${r.prazo}` }));
-        if (c !== "a fazer") {
-          const b = el("button", { type: "button", text: "Revalidar (passivo, simulado)" });
-          b.addEventListener("click", () => { b.disabled = true; b.textContent = "Revalidação simulada: resolvido"; });
+    const colunas = [["aberto", "A corrigir"], ["aceito", "Risco aceito"], ["corrigido", "Corrigido (revalidar)"]];
+    $("#quadro").replaceChildren(...colunas.map(([st, titulo]) => {
+      const doStatus = E.achados.filter((a) => a.status === st).sort((a, b) => ORDEM_SEV[a.severidade] - ORDEM_SEV[b.severidade]);
+      return el("div", { class: "coluna-quadro" }, el("h3", { text: `${titulo} (${doStatus.length})` }), ...doStatus.map((a) => {
+        const t = el("div", { class: "tarefa" }, el("div", {}, selo(a.severidade)), el("strong", { text: a.titulo }),
+          el("div", { class: "ajuda", text: a.local }), el("div", { class: "ajuda", text: a.recomendacao }));
+        if (st === "corrigido" && /^https?:\/\//.test(a.local) && tem("operador")) {
+          const b = el("button", { type: "button", text: "Revalidar (passivo)" });
+          b.addEventListener("click", () => {
+            $("#w-alvos").value = a.local;
+            passo = 1;
+            atualizarPassos();
+            location.hash = "#varreduras";
+            avisar("#msg-assistente", "Endereço do achado preenchido: confira no escopo e siga os passos.", true);
+          });
           t.append(el("div", { class: "botoes" }, b));
         }
         return t;
-      }))));
+      }));
+    }));
   }
-  function relatorios() {
-    $("#tabela-relatorios").replaceChildren(...D.relatorios.map((r) => el("tr", {}, el("td", { text: r.nome }),
-      el("td", { text: r.data }), el("td", { text: r.formatos }), el("td", { text: r.por }))));
-    for (const b of $$("[data-exportar]")) {
-      b.addEventListener("click", () => {
-        const formato = b.dataset.exportar;
-        const linhas = D.achados.map((a) => ({ id: a.id, severidade: ROT_SEV[a.sev], titulo: a.titulo, ativo: a.ativo,
-          status: ROT_STATUS[a.status], ferramenta: a.ferramenta, evidencia: a.evidencia }));
-        const texto = formato === "json"
-          ? JSON.stringify({ aviso: "DADOS FICTÍCIOS do protótipo", projeto: D.projeto.nome, achados: linhas }, null, 2)
-          : ["id;severidade;titulo;ativo;status;ferramenta"].concat(linhas.map((l) =>
-            [l.id, l.severidade, l.titulo, l.ativo, l.status, l.ferramenta].map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";"))).join("\n");
-        const url = URL.createObjectURL(new Blob([texto], { type: formato === "json" ? "application/json" : "text/csv" }));
-        const a = el("a", { href: url, download: `sentinelscope-ficticio.${formato}` });
-        document.body.append(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      });
-    }
+  function relatorio() {
+    const conta = (sev, st) => String(E.achados.filter((a) => a.severidade === sev && a.status === st).length);
+    $("#tabela-relatorio").replaceChildren(...SEV.map(([id]) => el("tr", {}, el("td", {}, selo(id)),
+      ...["aberto", "aceito", "corrigido", "falso_positivo"].map((st) => el("td", { class: "num", text: conta(id, st) })))));
+  }
+  for (const b of $$("[data-exportar]")) {
+    b.addEventListener("click", () => {
+      if (!E.projeto) { avisar("#msg-relatorio", "Escolha um projeto primeiro."); return; }
+      const formato = b.dataset.exportar;
+      const p = E.projeto;
+      const conteudo = formato === "json"
+        ? JSON.stringify({
+          gerado_em: new Date().toISOString(), gerado_por: E.eu.nome,
+          projeto: { nome: p.nome, responsavel: p.responsavel, autorizacao_ref: p.autorizacao_ref, inicio: p.inicio,
+            fim: p.fim, objetivo: p.objetivo },
+          escopo: E.escopo,
+          execucoes: E.execucoes.map((x) => ({ id: x.id, estado: x.estado, solicitada_em: x.solicitada_em,
+            iniciada_em: x.iniciada_em, terminada_em: x.terminada_em, alvos: json(x.alvos_json, []), resumo: json(x.resumo_json, {}) })),
+          achados: E.achados,
+        }, null, 2)
+        : ["id;severidade;confianca;titulo;ativo;local;regra;status;recomendacao"].concat(E.achados.map((a) =>
+          [a.id, ROT_SEV[a.severidade], a.confianca, a.titulo, a.ativo, a.local, a.regra_id, ROT_STATUS[a.status], a.recomendacao]
+            .map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";"))).join("\n");
+      const url = URL.createObjectURL(new Blob([conteudo], { type: formato === "json" ? "application/json" : "text/csv" }));
+      const nome = p.nome.normalize("NFD").replace(/[^\w-]+/g, "-").replace(/-+/g, "-").toLowerCase();
+      const a = el("a", { href: url, download: `sentinelscope-${nome}.${formato}` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      avisar("#msg-relatorio", `Arquivo ${formato.toUpperCase()} gerado.`, true);
+    });
   }
   function integracoes() {
-    $("#grade-integracoes").replaceChildren(...D.integracoes.map(([nome, org, fin, risco, motivo]) => el("div", { class: "painel" },
-      el("div", { class: "cabecalho" }, el("h3", { text: nome }), el("span", { class: "estado desligada", text: "Desligada" })),
-      el("p", { class: "ajuda", text: `${org !== "—" ? org + " · " : ""}${fin} · risco ${risco}` }),
-      el("p", { text: motivo }),
-      el("p", { class: "ajuda", text: "Opções, licença e versão: a confirmar na documentação oficial antes de ligar." }))));
+    $("#grade-integracoes").replaceChildren(...E.ferramentas.map((f) => el("div", { class: "painel" },
+      el("div", { class: "cabecalho" }, el("h3", { text: f.nome }),
+        el("span", { class: `estado ${f.ligada ? "ok" : "desligada"}`, text: f.ligada ? "Ligada" : "Desligada" })),
+      el("p", { class: "ajuda", text: `${f.finalidade} · risco ${f.risco}` }),
+      el("p", { text: f.motivo_desligada || "—" }))));
   }
-  function auditoria() {
-    $("#tabela-auditoria").replaceChildren(...D.auditoria.map(([h, u, a, f, r, hash]) => el("tr", {},
-      el("td", { class: "mono", text: h }), el("td", { text: u }), el("td", { class: "mono", text: a }), el("td", { text: f }),
-      el("td", {}, el("span", { class: `estado ${r === "ok" ? "ok" : "bloqueado"}`, text: r })),
-      el("td", { class: "mono", text: hash }))));
+  async function auditoria() {
+    const q = $("#aud-projeto").checked && E.pid ? `?projeto=${E.pid}&limite=200` : "?limite=200";
+    try {
+      const lista = await api("GET", `/api/auditoria${q}`);
+      $("#tabela-auditoria").replaceChildren(...lista.map((a) => {
+        const det = json(a.detalhes_json, {});
+        const resumo = det.motivo || det.alvo || det.nome || (det.execucao_id != null ? `execução #${det.execucao_id}` : "");
+        return el("tr", {}, el("td", { class: "num", text: String(a.seq) }), el("td", { class: "mono", text: hora(a.horario) }),
+          el("td", { text: a.usuario }), el("td", { class: "mono", text: a.acao }),
+          el("td", {}, el("span", { class: `estado ${a.resultado === "ok" ? "ok" : "bloqueado"}`, text: a.resultado })),
+          el("td", { text: String(resumo) }), el("td", { class: "mono", text: a.hash.slice(0, 12) }));
+      }));
+    } catch (e) { $("#tabela-auditoria").replaceChildren(el("tr", {}, el("td", { colspan: "7", text: e.message }))); }
   }
+  $("#aud-projeto").addEventListener("change", auditoria);
+  $("#b-verificar-auditoria").addEventListener("click", async () => {
+    const s = $("#estado-auditoria");
+    try {
+      const r = await api("GET", "/api/auditoria/verificar");
+      s.className = `estado ${r.integra ? "ok" : "bloqueado"}`;
+      s.textContent = r.integra ? `Cadeia íntegra (${r.total} eventos)` : `ALTERADA a partir do evento ${r.primeira_quebra}: ${r.motivo}`;
+    } catch (e) { s.className = "estado bloqueado"; s.textContent = e.message; }
+  });
+
+  // ------------------------------------------------------------------ usuários (só admin)
+  async function usuarios() {
+    if (!tem("admin")) return;
+    const lista = await api("GET", "/api/usuarios").catch(() => []);
+    $("#tabela-usuarios").replaceChildren(...lista.map((u) => {
+      const acao = el("td");
+      if (u.ativo && u.nome !== E.eu.nome) {
+        const b = el("button", { type: "button", class: "perigo", text: "Desativar" });
+        b.addEventListener("click", async () => {
+          if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "Confirmar: o token deixa de valer"; return; }
+          try {
+            await api("POST", `/api/usuarios/${encodeURIComponent(u.nome)}/desativar`, {});
+            await usuarios();
+            avisar("#msg-usuario", `${u.nome} desativado.`, true);
+          } catch (e) { avisar("#msg-usuario", `Recusado: ${e.message}.`); }
+        });
+        acao.append(b);
+      } else acao.append(texto(u.nome === E.eu.nome ? "você" : "—"));
+      return el("tr", {}, el("td", { class: "mono", text: u.nome }), el("td", { text: u.papeis.join(", ") }),
+        el("td", {}, el("span", { class: `estado ${u.ativo ? "ok" : "bloqueado"}`, text: u.ativo ? "ativo" : "desativado" })), acao);
+    }));
+  }
+  $("#form-usuario").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const papeis = $$("#form-usuario input[name=papel]:checked").map((c) => c.value);
+    const caixa = $("#token-usuario");
+    try {
+      const r = await api("POST", "/api/usuarios", { nome: $("#u-nome").value.trim(), papeis });
+      caixa.textContent = r.token;
+      caixa.hidden = false;
+      avisar("#msg-usuario", `Usuário ${r.nome} criado. Entregue o token abaixo a essa pessoa: ele aparece só agora.`, true);
+      $("#form-usuario").reset();
+      await usuarios();
+    } catch (e) {
+      caixa.hidden = true;
+      caixa.textContent = "";
+      avisar("#msg-usuario", `Recusado: ${e.message}.`);
+    }
+  });
 
   // ------------------------------------------------------------------ início
-  $$("[data-projeto-nome]").forEach((e) => { e.textContent = D.projeto.nome; });
-  $$("[data-projeto-periodo]").forEach((e) => { e.textContent = `Autorizado de ${D.projeto.inicio} a ${D.projeto.fim} · ${D.projeto.autorizacao}`; });
-  $$("[data-projeto-janela]").forEach((e) => { e.textContent = `A janela precisa caber no período autorizado (${D.projeto.inicio} a ${D.projeto.fim}; ${D.projeto.janela}).`; });
-  $("#a-frase-ajuda").textContent = `Frase: “${fraseCriacao()}”`;
-  $("#w-frase-ajuda").textContent = `Frase: “${fraseExecucao()}”`;
-  cartoes(); grafico(); atividades(); tabelaEscopo(); tabelaAtivos(); passoAtivos(); atualizarPassos();
-  filtrosAchados(); tabelaAchados(); evidencias(); quadro(); relatorios(); integracoes(); auditoria();
-  mostrar();
+  atualizarPassos();
+  (async () => {
+    try { E.saude = await api("GET", "/api/saude"); } catch (e) { E.saude = null; }
+    if (!E.saude) {
+      mostrarEntrada("A API local não respondeu. Abra o SentinelScope pelo atalho (ou python -m sentinelscope app).");
+      return;
+    }
+    if (E.token) {
+      try { await entrar(E.token); return; } catch (e) { sessionStorage.removeItem("sentinelscope.token"); }
+    }
+    mostrarEntrada();
+  })();
 })();

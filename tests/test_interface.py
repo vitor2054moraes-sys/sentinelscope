@@ -1,4 +1,4 @@
-"""O protótipo não carrega nada da internet, não faz requisição de rede e tem as 11 seções do pedido."""
+"""A interface não carrega nada da internet, só fala com a API local da mesma origem e tem as 11 seções do pedido."""
 import re
 import unittest
 
@@ -18,11 +18,22 @@ class TestInterface(unittest.TestCase):
         self.assertIsNone(re.search(r"""(src|href)\s*=\s*["']\s*(https?:)?//""", html))
         self.assertIsNone(re.search(r"@import|url\(\s*['\"]?(https?:)?//", self.ler("estilo.css")))
 
-    def test_sem_requisicao_de_rede(self):
-        for nome in ("app.js", "dados-ficticios.js"):
-            js = self.ler(nome)
-            for proibido in ("fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "import("):
-                self.assertNotIn(proibido, js, f"{nome}: {proibido}")
+    def test_rede_so_pela_api_local(self):
+        js = self.ler("app.js")
+        self.assertEqual(js.count("fetch("), 1, "uma só porta de rede: a função api()")
+        self.assertIn('if (!caminho.startsWith("/api/")) throw', js)
+        for proibido in ("XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "import(", "eval(",
+                         "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            self.assertNotIn(proibido, js, proibido)
+        # endereço absoluto só o espaço de nomes do SVG (não é requisição)
+        self.assertEqual(re.findall(r"https?://[^\s\"'`]+", js), ["http://www.w3.org/2000/svg"])
+
+    def test_token_so_na_sessao(self):
+        js = self.ler("app.js")
+        self.assertNotIn("localStorage", js)
+        self.assertNotIn("document.cookie", js)
+        self.assertIn('sessionStorage.setItem("sentinelscope.token"', js)
+        self.assertIn('credentials: "omit"', js)
 
     def test_sem_script_ou_estilo_embutido(self):  # a CSP da API (script-src/style-src 'self') bloquearia
         html = self.ler("index.html")
@@ -36,9 +47,15 @@ class TestInterface(unittest.TestCase):
         itens = re.findall(r'<li><a href="#[a-z-]+">([^<]+)</a></li>', menu)
         self.assertEqual(itens, SECOES)
 
-    def test_dados_marcados_como_ficticios(self):
-        self.assertIn("DADOS FICTÍCIOS", self.ler("dados-ficticios.js"))
-        self.assertIn("dados fictícios", self.ler("index.html"))
+    def test_ids_usados_no_js_existem_no_html(self):
+        html = self.ler("index.html")
+        ids = set(re.findall(r'\sid="([^"]+)"', html))
+        usados = set(re.findall(r'\$\("#([A-Za-z][\w-]*)', self.ler("app.js")))
+        self.assertEqual(usados - ids, set())
+
+    def test_sem_dados_ficticios(self):
+        self.assertFalse((PASTA / "dados-ficticios.js").exists())
+        self.assertNotIn("dados-ficticios", self.ler("index.html"))
 
 
 if __name__ == "__main__":

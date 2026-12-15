@@ -1,6 +1,7 @@
 # 2. Modelo de dados principal
 
-Entregável 2 da especificação. Banco: SQLite (biblioteca padrão), arquivo em `dados/` (fora do git). Horários sempre
+Entregável 2 da especificação. Banco: SQLite (biblioteca padrão), arquivo na pasta de dados do computador
+(`sentinelscope/locais.py`; fora do projeto e do git). Horários sempre
 em UTC, texto ISO 8601 (`2026-12-15T14:00:00Z`). As tabelas marcadas **[E1]** existem nesta etapa
 (`sentinelscope/banco.py`); as outras são o desenho para as próximas.
 
@@ -130,7 +131,7 @@ id, ativo_id, url normalizada, método, tecnologia observada, visto_em.
 | reter_ate | texto (UTC) | retenção padrão de 90 dias (configurável; limpeza automática planejada) |
 
 Nesta etapa a evidência é pequena e fica no próprio banco. Evidência grande (planejado) vai para arquivo em
-`dados/evidencias/<sha256>`, com a mesma redação antes.
+`<pasta de dados>/evidencias/<sha256>`, com a mesma redação antes.
 
 ### remediacoes, revalidacoes, relatorios [planejado]
 - `remediacoes`: id, achado_id, responsável, prazo, estado (`a_fazer`, `em_andamento`, `feito`), notas.

@@ -24,7 +24,7 @@ controlada, achados com evidência redigida, remediação e trilha de auditoria.
 | Trilha de auditoria só de acréscimo, encadeada por hash | pronto |
 | Redação de segredos em registros e evidências | pronto |
 | Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
-| API local e protótipo da interface (dados fictícios) | pronto |
+| App local: API, interface no navegador, primeiro acesso e usuários | pronto |
 | Ferramentas externas (ZAP, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
 | Testes ativos | **desligados** |
 
@@ -38,23 +38,38 @@ Só o Python 3.12 (biblioteca padrão). Nenhuma dependência para instalar, nenh
 ## Como usar (tudo local)
 
 ```
+python -m sentinelscope app                           # o app: API, interface e laboratório; abre a janela
 python -m sentinelscope demo                          # fluxo inteiro contra o laboratório local, banco em memória
 python -m unittest discover -s tests -v               # testes (sem rede externa)
 python -m laboratorio.servidor_lab                    # laboratório mal configurado em http://127.0.0.1:8771/
 python -m sentinelscope usuario ana --papel admin --papel aprovador   # mostra o token UMA vez
 python -m sentinelscope usuario bruno --papel operador
-python -m sentinelscope api                           # API e interface em http://127.0.0.1:8770/
+python -m sentinelscope api                           # só API e interface em http://127.0.0.1:8770/
 python -m sentinelscope auditoria                     # confere a cadeia de hash da trilha
 ```
 
-O banco fica em `dados/sentinelscope.sqlite3` (fora do git). A interface também abre direto do disco
-(`interface/index.html`); ela usa só dados fictícios e não faz requisição nenhuma.
+O `app` sobe a API e a interface em http://127.0.0.1:8770/, o laboratório em http://127.0.0.1:8771/ e abre o
+navegador (no Windows, o Edge em modo app). Rodar de novo com o app no ar só abre a janela. Opções:
+`--sem-laboratorio`, `--sem-navegador`, `--porta`, `--porta-laboratorio`.
+
+Os dados ficam fora da pasta do projeto e do git: no Windows, `%LOCALAPPDATA%\SentinelScope`; em outro sistema,
+`$XDG_DATA_HOME/sentinelscope` (ou `~/.local/share/sentinelscope`). `SENTINELSCOPE_PASTA_DADOS` ou `--banco` trocam
+o lugar.
+
+**Primeiro acesso.** Com o banco sem usuário, o app grava um código em `primeiro-acesso.txt`, na pasta de dados. Na
+tela de entrada, o código cria o primeiro usuário (admin, aprovador e operador) e mostra o token uma vez; o arquivo
+some. Cinco códigos errados matam o código (só abrindo o app de novo). Os outros usuários o admin cria em
+Configurações, ou pela linha de comando (`usuario`).
+
+**Na interface**, o token fica só na janela (`sessionStorage`) e vai no cabeçalho; ao fechar, é preciso colá-lo de
+novo. A página não carrega nada de fora e só fala com `/api/` da mesma origem.
 
 A API pede o token no cabeçalho `Authorization: Bearer <token>` e só aceita `Host` 127.0.0.1 ou localhost.
 Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /api/projetos/<id>/escopo`,
 `POST /api/projetos/<id>/verificar`, `POST /api/projetos/<id>/execucoes`, `POST /api/execucoes/<id>/decisao`,
-`POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `GET /api/projetos/<id>/achados`,
-`GET /api/auditoria/verificar`.
+`POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `GET /api/projetos/<id>/execucoes`,
+`GET /api/projetos/<id>/achados`, `GET /api/auditoria/verificar`, `GET|POST /api/usuarios` (admin) e
+`POST /api/primeiro-acesso` (só com banco sem usuário e o código).
 
 ## Como o escopo é validado
 
@@ -77,7 +92,7 @@ Os casos estão em `tests/test_escopo.py` e `tests/test_passivo_lab.py`.
 ```
 sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, API, linha de comando)
 laboratorio/     app intencionalmente mal configurado, só para o loopback (ver laboratorio/README.md)
-interface/       protótipo estático da interface, com dados fictícios
+interface/       interface no navegador (HTML, CSS e JS sem dependência), servida pela API
 tests/           testes com unittest (DNS simulado; servidores só em 127.0.0.1)
 docs/            arquitetura, modelo de dados, matriz de ferramentas, plano de implantação, plano de segurança
 ```

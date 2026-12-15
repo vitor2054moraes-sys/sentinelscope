@@ -23,8 +23,8 @@ qualquer código.
 ```
  Navegador (só 127.0.0.1)
  ┌────────────────────────────────────┐
- │ Interface estática [E1: protótipo  │
- │ com dados fictícios, sem CDN]      │
+ │ Interface estática [E1: ligada à   │
+ │ API local, sem CDN]                │
  └───────────────┬────────────────────┘
                  │ HTTP local, token no cabeçalho (nunca em cookie)
                  ▼
@@ -83,10 +83,10 @@ qualquer código.
 | 5 | Verificar serviços web, inventário | alvos aprovados | escopo + limites + porteiro | `endpoints` | planejado |
 | 6 | Análises passivas; depois ativas selecionadas | execução solicitada | período, confirmação do operador, aprovação, limites; ativo exige aprovação de outra pessoa e o ok do adm | `execucoes`, achados, evidências | E1: só passiva própria |
 | 7 | Normalizar e deduplicar achados | saída da ferramenta | chave de deduplicação (regra + ativo + local) | `achados` ligados a `evidencias` | E1 (passiva) |
-| 8 | Severidade, confiança, impacto, recomendação | achado normalizado | severidade sempre com rótulo de texto; limitações escritas | tela de achados | E1 (protótipo) |
-| 9 | Aceito / corrigido / falso positivo | decisão humana | justificativa obrigatória; auditoria | `achados.status` + evento | modelo pronto, tela no protótipo |
-| 10 | Revalidar correção | achado corrigido | só checagens seguras (passivas) | nova execução ligada ao achado | planejado |
-| 11 | Exportar relatório | achados, evidências redigidas | redação antes de exportar | HTML, JSON, CSV | planejado |
+| 8 | Severidade, confiança, impacto, recomendação | achado normalizado | severidade sempre com rótulo de texto; limitações escritas | tela de achados | E1 |
+| 9 | Aceito / corrigido / falso positivo | decisão humana | justificativa obrigatória; auditoria | `achados.status` + evento | E1 |
+| 10 | Revalidar correção | achado corrigido | só checagens seguras (passivas) | nova execução ligada ao achado | E1: a tela prepara um pedido passivo do mesmo endereço; o vínculo com o achado é planejado |
+| 11 | Exportar relatório | achados, evidências redigidas | redação antes de exportar | HTML, JSON, CSV | E1: JSON e CSV montados na interface; HTML planejado |
 
 ## Fronteiras de confiança
 
@@ -98,8 +98,8 @@ qualquer código.
 3. **Worker → rede (futuro).** O worker não tem rota para fora: só fala com o porteiro, que decide de novo. Uma
    ferramenta que "descobre" um link fora do escopo (crawler, spider) é barrada no porteiro, não na boa vontade da
    ferramenta.
-4. **Registro e evidência → disco.** Tudo passa pela redação antes de ser gravado; o banco e as evidências ficam em
-   `dados/`, fora do git.
+4. **Registro e evidência → disco.** Tudo passa pela redação antes de ser gravado; o banco e as evidências ficam
+   na pasta de dados do computador (`sentinelscope/locais.py`), fora do projeto e do git.
 
 ## Decisões desta etapa
 

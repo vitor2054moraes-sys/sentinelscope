@@ -95,4 +95,4 @@ Só depois de **todos** estes itens:
 3. Docker instalado (ok do adm), containers endurecidos e o teste "worker não sai sem o porteiro" verde;
 4. documentação oficial de cada ferramenta lida e anotada na matriz, com a versão fixada;
 5. aprovação de outra pessoa para cada execução ativa implementada e testada;
-6. ok explícito do adm, registrado no bilhete.
+6. ok explícito do adm, registrado por escrito.

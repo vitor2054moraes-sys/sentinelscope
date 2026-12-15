@@ -99,6 +99,10 @@ docs/            arquitetura, modelo de dados, matriz de ferramentas, plano de i
 - A lista de sufixos públicos embutida é pequena e incompleta.
 - HTTPS está implementado no cliente, mas só HTTP foi testado de ponta a ponta.
 
+## Sobre os documentos
+
+Os documentos em `docs/` citam "a especificação" (o pedido original, que não está publicado) e "o adm" (quem administra o projeto e decide o que liga: Docker, ferramentas externas, testes ativos).
+
 ## Licença
 
 MIT ([LICENSE](LICENSE)). A licença cobre o código; ela não autoriza testar sistema de terceiros. Use só contra alvos que você tem autorização por escrito para avaliar.

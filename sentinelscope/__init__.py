@@ -7,5 +7,5 @@ Testes ativos e ferramentas externas ficam desligados (ver docs/03_matriz_ferram
 __version__ = "0.1.0"
 
 # Nesta etapa o cliente HTTP só conecta em loopback, mesmo que o escopo permita outro IP.
-# Mudar isto é decisão do adm, em outra sessão (docs/05_seguranca_ameacas_testes.md, "Portão").
+# Mudar isto é decisão do adm (docs/05_seguranca_ameacas_testes.md, "Portão").
 SO_LOOPBACK = True

@@ -3,7 +3,7 @@
 Roda sozinho antes de cada commit (.githooks/pre-commit), na mensagem do
 commit (.githooks/commit-msg) e antes de qualquer `git push` (.githooks/pre-push,
 que confere commit por commit: autor, mensagem e arquivos). Adaptada da guarda
-do kit-seguranca (copiada do Atlas de Engenharia); para varrer tudo o que já está versionado, rode com --tudo.
+do kit-seguranca; para varrer tudo o que já está versionado, rode com --tudo.
 
 O que bloqueia
 --------------

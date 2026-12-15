@@ -1,8 +1,7 @@
 # 4. Plano de implantação local com Docker Compose
 
-Entregável 4 da especificação. **É só plano.** Em 15/12/2026, `docker --version` e `docker compose version`
-responderam "command not found": o Docker não está instalado neste computador, e a regra do adm é usar só o que já
-existe. Instalar o Docker, baixar imagens ou ferramentas depende do ok do adm (pergunta no bilhete da sessão 01).
+Entregável 4 da especificação. **É só plano.** Na etapa 1 o projeto não usa Docker, e a regra é usar só o que já
+existe na máquina. Instalar o Docker, baixar imagens ou ferramentas depende do ok de quem administra o projeto.
 
 O rascunho de `compose` abaixo **não foi testado** e não existe como arquivo no projeto, de propósito, para ninguém
 subir por engano. Os nomes das chaves do Compose foram escritos sem consulta à documentação nesta etapa: conferir na
@@ -116,7 +115,7 @@ liberada quando o processo souber que está num container de rede interna. Fica 
 
 ## Ordem de implantação proposta (quando o adm liberar)
 
-1. Instalar o Docker na versão escolhida pelo adm (regra: 2+ semanas de lançamento, versão anotada no bilhete).
+1. Instalar o Docker na versão escolhida pelo adm (regra: 2+ semanas de lançamento, versão registrada por escrito).
 2. Subir só `api` e `laboratorio`, sem nenhuma ferramenta; repetir todos os testes dentro do container.
 3. Escrever e testar o `porteiro` (testes de escopo iguais aos do validador, agora por conexão).
 4. Ligar um worker por vez, começando pelo de menor risco (httpx, R1), com a documentação oficial lida e anotada na

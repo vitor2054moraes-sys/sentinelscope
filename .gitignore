@@ -1,0 +1,12 @@
+# temporários e caches: regeneráveis
+.tmp/
+__pycache__/
+*.pyc
+# dados de execução (banco SQLite, evidências): só neste computador
+dados/
+# segredos nunca entram aqui
+.env
+.env.*
+!.env.example
+credentials.json
+token.json

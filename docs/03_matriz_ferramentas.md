@@ -1,0 +1,66 @@
+# 3. Matriz ferramenta × finalidade × risco × controles
+
+Entregável 3 da especificação. A finalidade de cada ferramenta é a que o adm escreveu no pedido. **Nenhuma ferramenta
+externa foi instalada, baixada ou executada**, e nenhuma documentação externa foi consultada nesta etapa (regra:
+nada de rede para fora da máquina). Por isso, todo fato específico de ferramenta (opções de linha de comando, modos,
+formato de saída, licença, versão) está como **"a confirmar na documentação oficial"**: nada aqui foi escrito de
+memória como se fosse fato.
+
+## Escala de risco usada aqui
+
+- **R0 — sem contato com o alvo:** consulta fontes de terceiros, não toca o alvo.
+- **R1 — contato leve:** poucas requisições normais (como um navegador faria).
+- **R2 — contato amplo:** muitas requisições normais (crawling, enumeração de conteúdo, muitas conexões TLS).
+- **R3 — intrusivo:** envia entradas feitas para provocar falha ou comportamento inseguro (scanner ativo, templates
+  intrusivos, varredura de portas).
+
+Controles **comuns a todas** (valem antes dos específicos da tabela):
+
+1. Alvo só a partir do escopo validado (`sentinelscope/escopo.py`), com IP fixado na decisão.
+2. Projeto dentro do período autorizado, confirmação explícita do operador e aprovação de um aprovador.
+3. Limites com teto no código: taxa, concorrência, duração, requisições totais e por alvo; pausa e parada imediatas.
+4. Container sem privilégio, rede interna sem saída, saída só pelo porteiro de escopo (ver o plano de implantação).
+5. Argumentos montados como lista (nunca `shell=True`), sem texto livre do usuário virando opção da ferramenta.
+6. Saída da ferramenta passa pela redação antes de virar achado, evidência ou registro.
+7. Versão fixa, com 2+ semanas de lançamento e digest da imagem; atualização só com o ok do adm.
+
+## Matriz
+
+| Ferramenta | Finalidade (pedido do adm) | Risco | Controles específicos planejados | Estado nesta etapa |
+|---|---|---|---|---|
+| **Checagem passiva própria** (SentinelScope) | cabeçalhos de segurança, flags de cookie, banner de versão, página de erro verbosa | R1 | um GET por URL do escopo; sem seguir redirecionamento (o destino é só anotado e conferido no escopo); corpo lido até 64 KiB; tempo-limite curto | **LIGADA**, e só contra o laboratório local em 127.0.0.1 |
+| ProjectDiscovery **Subfinder** | descoberta passiva de subdomínios | R0 no alvo, mas faz tráfego para fontes de terceiros e pode pedir chaves de API dessas fontes | resultado entra como ativo **proposto** (nunca vira alvo sozinho); filtro pelo escopo; chaves (se houver) só no `.env`; lista de fontes a confirmar na documentação oficial | **DESLIGADA**: exige rede externa, proibida nesta etapa |
+| ProjectDiscovery **httpx** | identificação e verificação de serviços HTTP/HTTPS | R1 | só alvos já aprovados; opção de limite de taxa e de não seguir redirecionamento: a confirmar na documentação oficial; o porteiro aplica de qualquer jeito | **DESLIGADA**: falta o porteiro de escopo e a imagem fixada |
+| ProjectDiscovery **Katana** | crawling de páginas e endpoints, respeitando o escopo | R2 | profundidade e número de páginas com teto; filtro de escopo da própria ferramenta (a confirmar na documentação oficial) **mais** o porteiro, porque o crawler acha links fora do escopo por natureza; envio automático de formulários desligado (se a ferramenta tiver essa função: a confirmar) | **DESLIGADA**: sem o porteiro, um link fora do escopo poderia ser seguido |
+| ProjectDiscovery **Nuclei** + nuclei-templates | verificações baseadas em templates | R1 a R3, conforme o template | só uma lista curada de templates, revisada e versionada; templates intrusivos fora por padrão (como a ferramenta marca isso — tags, severidade ou outro campo — a confirmar na documentação oficial); atualização de templates só manual e fixada; aprovação humana por perfil | **DESLIGADA**: falta a curadoria dos templates e a prova de que os intrusivos ficam de fora |
+| **OWASP ZAP** | análise dinâmica: spider e scanner passivo/ativo configurável | passivo R1; spider R2; ativo **R3** | só o scanner passivo por padrão; spider com teto de páginas e escopo; **scanner ativo desligado** até a fase de testes ativos, com aprovação de outra pessoa; modo de execução sem interface e API: a confirmar na documentação oficial | **DESLIGADA**: o scanner ativo envia entradas de ataque, e o modo seguro precisa ser provado antes |
+| **ffuf** | descoberta controlada de conteúdo e parâmetros | R2 (muitas requisições) | lista de palavras pequena e revisada; só `GET` de caminhos; **nunca** em formulário de login ou campo de senha (seria brute force, proibido); taxa conservadora; aprovação | **DESLIGADA**: volume alto por natureza; ligar só com teto provado em teste |
+| **testssl.sh** | avaliação de TLS/SSL | R2 (muitas conexões TLS); algumas checagens podem ser mais agressivas (quais: a confirmar na documentação oficial) | só checagens de configuração (protocolos, cifras, certificado) por padrão; as que testam vulnerabilidade específica ficam desligadas até revisão | **DESLIGADA**: falta separar, pela documentação oficial, o que é só leitura de configuração |
+| **Naabu** ou **Nmap** (opcional) | portas, **só com autorização expressa** | R3 | só as portas da allowlist do projeto, nunca ranges; qualquer modo que peça capacidade extra do sistema (ex.: socket bruto) fica fora; autorização expressa registrada no projeto | **DESLIGADA**: o pedido já diz "somente quando expressamente autorizado" |
+
+## Funções desligadas por padrão e por quê (resumo exigido pela especificação)
+
+"Se uma ferramenta não oferecer controles seguros adequados, desative essa função por padrão e explique o motivo."
+
+| Função | Motivo de ficar desligada |
+|---|---|
+| Todas as ferramentas externas, nesta etapa | não estão instaladas; ligar pede Docker, imagens e rede, tudo dependente do ok do adm |
+| Scanner ativo do ZAP | envia entradas de ataque (R3); só depois dos testes de escopo e limites e com aprovação de outra pessoa |
+| Templates intrusivos do Nuclei | mesmo motivo; a forma de excluí-los precisa ser confirmada na documentação oficial e provada em teste |
+| Envio automático de formulários em crawlers | pode criar dados, disparar ações ou cair em login |
+| ffuf em qualquer coisa que não seja caminho por `GET` | brute force de credencial é proibido pela especificação |
+| Varredura de portas fora da allowlist e por range | "não permita varredura de ranges públicos arbitrários" |
+| Seguir redirecionamento automaticamente | o destino pode estar fora do escopo; o SentinelScope anota e confere, não segue |
+| Fontes passivas que pedem chave de API | chave nova é credencial; só com o ok do adm e guardada no `.env` |
+
+## Itens a confirmar na documentação oficial (antes de ligar cada adaptador)
+
+Para cada ferramenta, ler a documentação oficial **da versão fixada** e anotar aqui, com a fonte:
+
+1. licença;
+2. opção de limite de taxa, de concorrência e de tempo-limite;
+3. opção de restringir escopo (domínios, hosts) e de não seguir redirecionamento;
+4. formato de saída estruturada (JSON ou outro) para o normalizador;
+5. quais funções são intrusivas e como desligá-las;
+6. se precisa de capacidade extra no container;
+7. se faz tráfego para terceiros (atualizações, telemetria, fontes) e como desligar.

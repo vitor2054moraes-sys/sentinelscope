@@ -1,0 +1,4 @@
+#!/bin/sh
+# Regra de privacidade antes de enviar: confere cada commit do push (autor, mensagem, arquivos).
+PY=$(command -v python || command -v py || command -v python3)
+exec "$PY" "$(git rev-parse --show-toplevel)/.githooks/privacidade.py" --push "$@"

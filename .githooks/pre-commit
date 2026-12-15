@@ -1,0 +1,11 @@
+#!/bin/sh
+# Regra de privacidade: bloqueia dados privados do usuário antes do commit.
+PY=$(command -v python || command -v py || command -v python3)
+"$PY" "$(git rev-parse --show-toplevel)/.githooks/privacidade.py" || exit 1
+# Segredos (gitleaks, github.com/gitleaks/gitleaks) — só se já estiver instalado neste computador.
+GL="$USERPROFILE/.ferramentas-seguranca/gitleaks-8.30.1/bin/gitleaks.exe"
+if [ -x "$GL" ]; then
+  "$GL" git --pre-commit --staged --redact --no-banner --log-level error . || {
+    echo "BLOQUEADO pelo gitleaks: há um segredo nos arquivos do commit (veja acima)." >&2; exit 1; }
+fi
+exit 0

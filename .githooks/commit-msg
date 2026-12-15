@@ -1,0 +1,4 @@
+#!/bin/sh
+# Regra de privacidade também na mensagem do commit.
+PY=$(command -v python || command -v py || command -v python3)
+exec "$PY" "$(git rev-parse --show-toplevel)/.githooks/privacidade.py" --mensagem "$1"

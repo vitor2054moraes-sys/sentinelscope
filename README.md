@@ -1,0 +1,104 @@
+# SentinelScope
+
+[![CI](https://github.com/vitor2054moraes-sys/sentinelscope/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/sentinelscope/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Sem dependências](https://img.shields.io/badge/depend%C3%AAncias-s%C3%B3%20biblioteca%20padr%C3%A3o-2E7D32)
+![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
+
+Plataforma **self-hosted** para avaliação de segurança de aplicações web **autorizada**, com foco defensivo.
+Ela organiza o fluxo de um pentest autorizado: projeto com autorização registrada, escopo validado, execução
+controlada, achados com evidência redigida, remediação e trilha de auditoria.
+
+> **Uso permitido: só em sistemas que você tem autorização por escrito para avaliar.** O SentinelScope não tem e
+> não terá exploração automática, payload destrutivo, brute force, evasão de controles, persistência, roubo de
+> credencial ou exfiltração de dados.
+
+## Situação: etapa 1 (modo passivo)
+
+| Parte | Estado |
+|---|---|
+| Projetos com autorização (responsável, objetivo, período, confirmação explícita) | pronto |
+| Escopo: allowlist de domínios, IPs, redes, URLs e portas, com exclusões | pronto |
+| Papéis (admin, aprovador, operador, leitor) e aprovação antes de qualquer execução | pronto |
+| Limites de taxa, concorrência, duração e requisições, com pausa e parada imediatas | pronto |
+| Trilha de auditoria só de acréscimo, encadeada por hash | pronto |
+| Redação de segredos em registros e evidências | pronto |
+| Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
+| API local e protótipo da interface (dados fictícios) | pronto |
+| Ferramentas externas (ZAP, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
+| Testes ativos | **desligados** |
+
+Nesta etapa o cliente HTTP só conecta em loopback (127.0.0.1/::1) e o resolvedor de nomes não faz DNS externo,
+mesmo que o escopo permita outro alvo: nada sai da máquina.
+
+## Requisitos
+
+Só o Python 3.12 (biblioteca padrão). Nenhuma dependência para instalar, nenhum recurso carregado da internet.
+
+## Como usar (tudo local)
+
+```
+python -m sentinelscope demo                          # fluxo inteiro contra o laboratório local, banco em memória
+python -m unittest discover -s tests -v               # testes (sem rede externa)
+python -m laboratorio.servidor_lab                    # laboratório mal configurado em http://127.0.0.1:8771/
+python -m sentinelscope usuario ana --papel admin --papel aprovador   # mostra o token UMA vez
+python -m sentinelscope usuario bruno --papel operador
+python -m sentinelscope api                           # API e interface em http://127.0.0.1:8770/
+python -m sentinelscope auditoria                     # confere a cadeia de hash da trilha
+```
+
+O banco fica em `dados/sentinelscope.sqlite3` (fora do git). A interface também abre direto do disco
+(`interface/index.html`); ela usa só dados fictícios e não faz requisição nenhuma.
+
+A API pede o token no cabeçalho `Authorization: Bearer <token>` e só aceita `Host` 127.0.0.1 ou localhost.
+Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /api/projetos/<id>/escopo`,
+`POST /api/projetos/<id>/verificar`, `POST /api/projetos/<id>/execucoes`, `POST /api/execucoes/<id>/decisao`,
+`POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `GET /api/projetos/<id>/achados`,
+`GET /api/auditoria/verificar`.
+
+## Como o escopo é validado
+
+- A URL é lida **uma vez**, por um analisador estrito, e o mesmo objeto normalizado é o que se usa para conectar.
+- Toda dimensão precisa passar: host (domínio exato ou curinga `*.dominio`; IP ou rede), IPs resolvidos (todos
+  dentro da allowlist), porta efetiva e, se houver, prefixo de URL. A exclusão vence sempre.
+- A decisão **fixa o IP**: o cliente conecta nele e não resolve o nome de novo (defesa contra DNS rebinding).
+- É recusado, mesmo que pudesse cair dentro do escopo: `usuario@host`, barra invertida, `%` no host, IPv4 em
+  decimal/octal/hexadecimal/abreviado, IPv4 compatível em IPv6, zona IPv6, segmentos `.`/`..`, ponto ou barra
+  codificados no caminho.
+- Itens largos demais não entram: curinga sobre sufixo público (`*.com`, `*.com.br`), IPv4 público maior que /24,
+  rede privada maior que /16, faixa com mais de 100 portas, e faixas sempre proibidas (link-local, que inclui os
+  metadados de nuvem, multicast, reservada).
+- Redirecionamento não é seguido sozinho: o destino é conferido no escopo e anotado; fora do escopo, nenhuma conexão.
+
+Os casos estão em `tests/test_escopo.py` e `tests/test_passivo_lab.py`.
+
+## Estrutura
+
+```
+sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, API, linha de comando)
+laboratorio/     app intencionalmente mal configurado, só para o loopback (ver laboratorio/README.md)
+interface/       protótipo estático da interface, com dados fictícios
+tests/           testes com unittest (DNS simulado; servidores só em 127.0.0.1)
+docs/            arquitetura, modelo de dados, matriz de ferramentas, plano de implantação, plano de segurança
+```
+
+## Documentação
+
+1. [Arquitetura e fluxo de dados](docs/01_arquitetura.md)
+2. [Modelo de dados](docs/02_modelo_de_dados.md)
+3. [Matriz ferramenta × finalidade × risco × controles](docs/03_matriz_ferramentas.md)
+4. [Plano de implantação com Docker Compose](docs/04_implantacao_docker_compose.md) (só plano)
+5. [Plano de segurança, ameaças e testes](docs/05_seguranca_ameacas_testes.md), incluindo o portão para ligar
+   testes ativos
+
+## Limites conhecidos
+
+- Parar impede qualquer requisição nova na hora; uma requisição já em andamento termina pelo tempo-limite.
+- A cadeia de hash detecta edição, mas quem tem o arquivo do banco pode reescrevê-la inteira (âncora externa
+  planejada).
+- A lista de sufixos públicos embutida é pequena e incompleta.
+- HTTPS está implementado no cliente, mas só HTTP foi testado de ponta a ponta.
+
+## Licença
+
+MIT ([LICENSE](LICENSE)). A licença cobre o código; ela não autoriza testar sistema de terceiros. Use só contra alvos que você tem autorização por escrito para avaliar.

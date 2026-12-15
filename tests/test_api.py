@@ -112,6 +112,14 @@ class TestGuardas(Base):
         self.assertEqual(self.pedir("POST", "/api/projetos", quem="admin", bruto=b"[1, 2]")[0], 400)
         self.assertEqual(self.pedir("POST", "/api/projetos", quem="admin", bruto=b" " * (65 * 1024))[0], 413)
 
+
+    def test_recusa_com_corpo_grande_chega_inteira(self):
+        """A recusa precisa chegar ao cliente, não virar "conexão anulada": o servidor descarta o corpo não lido
+        antes de responder (no Windows, fechar com dado não lido manda RST e o cliente às vezes perde a resposta)."""
+        for _ in range(15):
+            self.assertEqual(self.pedir("POST", "/api/projetos", quem="admin", bruto=b" " * (300 * 1024))[0], 413)
+            self.assertEqual(self.pedir("POST", "/api/projetos", bruto=b" " * (200 * 1024))[0], 401)
+
     def test_metodos_e_rotas(self):
         self.assertEqual(self.pedir("DELETE", "/api/projetos", quem="admin")[0], 405)
         self.assertEqual(self.pedir("POST", "/api/saude", {}, quem="admin")[0], 405)

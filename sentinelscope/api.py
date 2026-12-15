@@ -33,6 +33,7 @@ from .servico import Conflito, NaoEncontrado, Servico
 RAIZ = Path(__file__).resolve().parent.parent
 PASTA_INTERFACE = RAIZ / "interface"
 MAX_CORPO = 64 * 1024
+DRENO_MAX = 1024 * 1024  # corpo recusado até este tamanho é lido e descartado antes da resposta de erro
 TIPOS = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json"}
 
@@ -136,7 +137,30 @@ class _Manipulador(BaseHTTPRequestHandler):
         self._enviar(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8",
                      extra)
 
+    def _drenar(self) -> None:
+        """Descarta o corpo que a recusa não leu. Fechar o socket com dados não lidos manda um RST (no Windows,
+        sempre), e o cliente pode receber o RST antes da resposta: a recusa vira "conexão anulada". Corpo maior
+        que DRENO_MAX não é lido: a conexão fecha (ninguém prende o servidor mandando dados sem fim)."""
+        if getattr(self, "_corpo_lido", True):
+            return
+        self._corpo_lido = True
+        try:
+            falta = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if not 0 < falta <= DRENO_MAX:
+            return
+        try:
+            while falta > 0:
+                parte = self.rfile.read(min(65536, falta))
+                if not parte:
+                    break
+                falta -= len(parte)
+        except OSError:
+            pass
+
     def _erro(self, status: int, mensagem: str):
+        self._drenar()
         extra = (("WWW-Authenticate", "Bearer"),) if status == 401 else ()
         self._json(status, {"erro": mensagem}, extra)
 
@@ -170,6 +194,7 @@ class _Manipulador(BaseHTTPRequestHandler):
         if tamanho < 0 or tamanho > MAX_CORPO:
             raise ErroHttp(413, f"corpo maior que {MAX_CORPO} bytes")
         bruto = self.rfile.read(tamanho) if tamanho else b"{}"
+        self._corpo_lido = True
         try:
             dados = json.loads(bruto.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -180,6 +205,7 @@ class _Manipulador(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ despacho
     def _despachar(self, metodo: str):
+        self._corpo_lido = metodo != "POST"
         try:
             self._guarda()
             partes = urlsplit(self.path)
@@ -222,6 +248,7 @@ class _Manipulador(BaseHTTPRequestHandler):
         self._despachar("POST")
 
     def _metodo_recusado(self):
+        self._corpo_lido = False
         try:
             self._guarda()
             self._erro(405, "método não permitido")

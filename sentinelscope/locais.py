@@ -5,7 +5,8 @@ r"""Onde ficam os dados deste computador: fora da pasta do projeto (OneDrive) e 
 - `SENTINELSCOPE_PASTA_DADOS` troca a pasta em qualquer sistema.
 
 Lá ficam o banco (`sentinelscope.sqlite3`), o código de primeiro acesso (`primeiro-acesso.txt`, só enquanto não
-existe usuário) e os registros do app aberto pelo atalho (`logs/`).
+existe usuário), o segredo do app no ar (`instancia.chave`, que prova ao atalho que a porta é mesmo deste app) e os
+registros do app aberto pelo atalho (`logs/`).
 """
 from __future__ import annotations
 
@@ -29,6 +30,16 @@ def pasta_dados() -> Path:
 
 def banco_padrao() -> Path:
     return pasta_dados() / "sentinelscope.sqlite3"
+
+
+def arquivo_trava_instancia(banco: Path) -> Path:
+    """Trava exclusiva da pasta de dados: um app (ou `api`) por vez, em qualquer porta."""
+    return Path(banco).parent / "instancia.lock"
+
+
+def arquivo_chave_instancia(banco: Path) -> Path:
+    """Segredo do app que está no ar (novo a cada abertura). Quem só ocupa a porta não o tem."""
+    return Path(banco).parent / "instancia.chave"
 
 
 def arquivo_primeiro_acesso(banco: Path) -> Path:

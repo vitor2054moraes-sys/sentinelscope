@@ -88,9 +88,15 @@ id, ativo_id, url normalizada, método, tecnologia observada, visto_em.
 | escopo_hash | texto | |
 | solicitada_por, solicitada_em | | |
 | frase_confirmacao | texto | confirmação explícita do operador |
-| estado | texto | `aguardando_aprovacao`, `aprovada`, `recusada`, `executando`, `pausada`, `parada`, `concluida`, `erro` |
+| estado | texto | `aguardando_aprovacao`, `aprovada`, `recusada`, `executando`, `pausada`, `parada`, `concluida`, `erro`, `interrompida` |
 | iniciada_em, terminada_em | texto (UTC) | |
-| resumo_json | texto | contagem de requisições, bloqueios e achados (redigido) |
+| resumo_json | texto | contagem de requisições, bloqueios e achados (redigido); durante a execução, também os alvos já feitos (`alvos_feitos`), gravados alvo a alvo |
+
+`interrompida`: o app foi desligado pelo botão no meio da execução, ou fechou de outro jeito (na abertura seguinte,
+`executando`/`pausada` sem processo vira `interrompida`). Dela só se sai por **continuar** (volta a `executando`, só
+com os alvos que faltam e a mesma aprovação) ou **não continuar** (vira `parada`). Banco criado antes deste estado é
+migrado na abertura: a tabela é refeita com o novo CHECK numa transação, conferindo a contagem de linhas e as chaves
+estrangeiras.
 
 ### aprovacoes [E1]
 | Coluna | Tipo | Regra |

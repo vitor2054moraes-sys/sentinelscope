@@ -70,14 +70,16 @@
       <li><a href="#auditoria">Auditoria</a></li>
       <li><a href="#configuracoes">Configurações</a></li>
     </ul>
-    <div class="rodape-menu">Só para avaliações de segurança <strong>autorizadas</strong>. Modo passivo; testes ativos desligados.</div>
+    <div class="rodape-menu">Só para avaliações de segurança <strong>autorizadas</strong>. Modo passivo; testes ativos desligados.
+      <p id="nota-desligar">Fechar esta janela não desliga o app: ele segue no ar neste computador. Para desligar, use “Desligar o app”, no topo.</p></div>
   </nav>
 
   <main id="conteudo" tabindex="-1">
     <div class="barra-topo">
       <div class="seletor-projeto"><label for="projeto-atual">Projeto</label><select id="projeto-atual"></select></div>
       <div class="quem"><span id="quem-nome"></span> <span class="ajuda" id="quem-papeis"></span>
-        <button type="button" id="b-sair">Sair</button></div>
+        <button type="button" id="b-sair">Sair</button>
+        <button type="button" class="perigo" id="b-desligar" aria-describedby="nota-desligar">Desligar o app</button></div>
     </div>
     <p class="faixa-estado" role="note" id="faixa-estado">Modo passivo · testes ativos desligados · conexões só em 127.0.0.1</p>
 
@@ -301,6 +303,33 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- Desligar: avisa o que vai ser interrompido -->
+<dialog id="d-desligar" aria-labelledby="t-d-desligar">
+  <h2 id="t-d-desligar">Desligar o app</h2>
+  <p id="d-desligar-texto"></p>
+  <ul class="lista-pendentes" id="d-desligar-lista"></ul>
+  <div class="botoes"><button type="button" id="b-desligar-nao" autofocus>Cancelar</button><button type="button" class="perigo" id="b-desligar-sim">Desligar</button></div>
+  <p class="mensagem" id="msg-desligar" role="status"></p>
+</dialog>
+
+<!-- Ao abrir: execuções interrompidas, continuar ou não -->
+<dialog id="d-interrompidas" aria-labelledby="t-d-interrompidas">
+  <h2 id="t-d-interrompidas">Execuções interrompidas</h2>
+  <p>O app foi desligado (ou fechou) no meio destas execuções. Deseja continuar? Continuar roda só os alvos que faltam, dentro do orçamento de requisições já aprovado, e confere de novo a aprovação, o escopo e o período.</p>
+  <ul class="lista-pendentes" id="d-interrompidas-lista"></ul>
+  <div class="botoes"><button type="button" id="b-decidir-depois">Decidir depois</button></div>
+  <p class="ajuda">As interrompidas também ficam em Varreduras, com os mesmos botões.</p>
+  <p class="mensagem" id="msg-interrompidas" role="status"></p>
+</dialog>
+
+<!-- Depois de desligar -->
+<div class="entrada" id="tela-desligado" hidden>
+  <div class="caixa-entrada"><div class="painel">
+    <h1 tabindex="-1" id="t-desligado">App desligado</h1>
+    <p id="desligado-texto">O servidor local parou. Pode fechar esta janela. Para abrir de novo, use o atalho SentinelScope.</p>
+  </div></div>
 </div>
 </body>
 </html>

@@ -24,7 +24,7 @@
   const ROT_STATUS = { aberto: "Aberto", aceito: "Aceito", corrigido: "Corrigido", falso_positivo: "Falso positivo" };
   const ROT_ESTADO = {
     aguardando_aprovacao: "aguardando aprovação", aprovada: "aprovada", recusada: "recusada", executando: "executando",
-    pausada: "pausada", parada: "parada", concluida: "concluída", erro: "erro",
+    pausada: "pausada", parada: "parada", concluida: "concluída", erro: "erro", interrompida: "interrompida",
   };
   const RODANDO = new Set(["executando", "pausada"]);
   const selo = (sev) => el("span", { class: `sev sev-${sev}`, text: ROT_SEV[sev] || sev });
@@ -41,6 +41,7 @@
     achados: [], execucoes: [], ferramentas: [],
   };
   const tem = (papel) => !!E.eu && E.eu.papeis.includes(papel);
+  const podeControlar = () => tem("admin") || tem("aprovador") || tem("operador"); // execucao.controlar
   let acompanhar = null;
 
   // ------------------------------------------------------------------ API (a única porta de rede da página)
@@ -77,6 +78,7 @@
     E.token = ""; E.eu = null;
     sessionStorage.removeItem("sentinelscope.token");
     clearInterval(acompanhar);
+    for (const d of $$("dialog[open]")) d.close();
     mostrarEntrada(msg);
   }
   async function entrar(token) {
@@ -98,6 +100,7 @@
     mostrar();
     clearInterval(acompanhar);
     acompanhar = setInterval(acompanharExecucoes, 1500);
+    perguntarInterrompidas().catch(() => {});
   }
   $("#form-entrar").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -135,6 +138,10 @@
     $("#form-item").hidden = !tem("admin") && !tem("aprovador");
     $("#assistente").closest(".painel").hidden = !tem("operador");
     $("#painel-usuarios").hidden = !tem("admin");
+    $("#b-desligar").hidden = !podeControlar();
+    $("#nota-desligar").textContent = podeControlar()
+      ? "Fechar esta janela não desliga o app: ele segue no ar neste computador. Para desligar, use “Desligar o app”, no topo."
+      : "Fechar esta janela não desliga o app: ele segue no ar neste computador. Quem desliga é um usuário admin, aprovador ou operador.";
   }
 
   // ------------------------------------------------------------------ navegação
@@ -511,6 +518,8 @@
       if (x.estado === "executando") botao("Pausar", () => controlar(x.id, "pausar"));
       if (x.estado === "pausada") botao("Retomar", () => controlar(x.id, "retomar"));
       if (RODANDO.has(x.estado)) botao("Parar", () => controlar(x.id, "parar"), "perigo");
+      if (x.estado === "interrompida" && tem("operador")) botao("Continuar", () => continuar(x.id, "#msg-execucoes"), "primario");
+      if (x.estado === "interrompida" && podeControlar()) botao("Não continuar", () => encerrar(x.id, "#msg-execucoes"), "perigo");
       const cls = ["concluida", "aprovada"].includes(x.estado) ? "ok" : ["recusada", "parada", "erro"].includes(x.estado) ? "bloqueado" : "";
       return el("tr", {}, el("td", { text: `#${x.id}` }), el("td", { class: "mono", text: hora(x.solicitada_em) }),
         el("td", { class: "mono lista-alvos", text: alvos.join("\n") }),
@@ -535,6 +544,90 @@
       }[acao], true);
     } catch (e) { avisar("#msg-execucoes", `Recusado: ${e.message}.`); }
   }
+  // ------------------------------------------------------------------ interrompidas e desligar
+  const descrever = (x) => `Execução #${x.id} (projeto ${x.projeto_nome}): ${x.alvos_feitos} de ${x.alvos_total} alvo(s) feitos, ` +
+    `${x.requisicoes} requisição(ões)` + (x.parada ? ` — ${x.parada}` : "");
+  async function continuar(eid, msg) {
+    try {
+      await api("POST", `/api/execucoes/${eid}/continuar`, {});
+      avisar(msg, `Execução #${eid} continuando: só os alvos que faltam.`, true);
+      await recarregarExecucoes();
+      return true;
+    } catch (e) { avisar(msg, `Não continuou: ${e.message}.`); return false; }
+  }
+  async function encerrar(eid, msg) {
+    try {
+      await api("POST", `/api/execucoes/${eid}/encerrar`, {});
+      avisar(msg, `Execução #${eid} encerrada (fica como parada).`, true);
+      await recarregarExecucoes();
+      return true;
+    } catch (e) { avisar(msg, `Recusado: ${e.message}.`); return false; }
+  }
+  // Pergunta uma vez por janela: "Decidir depois" (ou Esc) não pergunta de novo até a janela fechar.
+  async function perguntarInterrompidas() {
+    if (!podeControlar() || sessionStorage.getItem("sentinelscope.perguntou")) return;
+    const { interrompidas } = await api("GET", "/api/execucoes/pendentes");
+    if (!interrompidas.length) return;
+    const lista = $("#d-interrompidas-lista");
+    lista.replaceChildren(...interrompidas.map((x) => {
+      const li = el("li", {}, el("p", { text: descrever(x) }));
+      const botoes = el("div", { class: "botoes" });
+      const tirar = () => { li.remove(); if (!lista.children.length) $("#d-interrompidas").close(); };
+      if (tem("operador")) {
+        const b = el("button", { type: "button", class: "primario", text: "Continuar" });
+        b.addEventListener("click", async () => { if (await continuar(x.id, "#msg-interrompidas")) tirar(); });
+        botoes.append(b);
+      } else botoes.append(el("span", { class: "ajuda", text: "Continuar exige o papel operador." }));
+      const n = el("button", { type: "button", class: "perigo", text: "Não continuar" });
+      n.addEventListener("click", async () => { if (await encerrar(x.id, "#msg-interrompidas")) tirar(); });
+      botoes.append(n);
+      li.append(botoes);
+      return li;
+    }));
+    avisar("#msg-interrompidas", "", true);
+    $("#d-interrompidas").showModal();
+  }
+  $("#d-interrompidas").addEventListener("close", () => sessionStorage.setItem("sentinelscope.perguntou", "1"));
+  $("#b-decidir-depois").addEventListener("click", () => $("#d-interrompidas").close());
+
+  $("#b-desligar").addEventListener("click", async () => {
+    let p;
+    try { p = await api("GET", "/api/execucoes/pendentes"); } catch (e) { avisar("#msg-execucoes", `Não deu para conferir: ${e.message}.`); return; }
+    const n = p.rodando.length;
+    $("#d-desligar-texto").textContent = n
+      ? `Desligar agora vai interromper ${n === 1 ? "esta execução" : `estas ${n} execuções`}. ` +
+        "O que já foi feito fica gravado; quando abrir de novo, o app vai perguntar se deseja continuar."
+      : "Nenhuma execução está rodando. O servidor local vai parar; para abrir de novo, use o atalho SentinelScope.";
+    $("#d-desligar-lista").replaceChildren(...p.rodando.map((x) => el("li", { text: descrever(x) })));
+    $("#b-desligar-sim").textContent = n ? "Desligar mesmo assim" : "Desligar";
+    $("#b-desligar-sim").disabled = false;
+    avisar("#msg-desligar", "", true);
+    $("#d-desligar").showModal();
+  });
+  $("#b-desligar-nao").addEventListener("click", () => $("#d-desligar").close());
+  $("#b-desligar-sim").addEventListener("click", async () => {
+    $("#b-desligar-sim").disabled = true;
+    avisar("#msg-desligar", "Desligando: esperando as execuções pararem…", true);
+    try {
+      const r = await api("POST", "/api/desligar", {});
+      clearInterval(acompanhar);
+      E.token = ""; E.eu = null;
+      sessionStorage.removeItem("sentinelscope.token");
+      $("#d-desligar").close();
+      $("#app").hidden = true;
+      $("#tela-entrada").hidden = true;
+      $("#tela-desligado").hidden = false;
+      if (r.interrompidas.length) {
+        $("#desligado-texto").textContent = `O servidor local parou e interrompeu a(s) execução(ões) ${r.interrompidas.map((i) => "#" + i).join(", ")}. ` +
+          "Pode fechar esta janela. Ao abrir de novo pelo atalho SentinelScope, o app pergunta se deseja continuar.";
+      }
+      $("#t-desligado").focus();
+    } catch (e) {
+      $("#b-desligar-sim").disabled = false;
+      avisar("#msg-desligar", `Não desligou: ${e.message}.`);
+    }
+  });
+
   async function recarregarExecucoes() {
     if (!E.pid) return;
     const pid = E.pid;

@@ -1,7 +1,9 @@
 """O app de uso diário: primeiro acesso por código, usuários pela API, lista de execuções, pasta de dados e o
 comando `app` (instância única)."""
 import contextlib
+import http.client
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -202,35 +204,109 @@ class TestPastaDeDados(unittest.TestCase):
 
 
 class TestComandoApp(unittest.TestCase):
-    def test_ja_no_ar_so_abre_a_janela(self):
-        api = ApiLocal(Servico(Banco(":memory:")), porta=0, pasta_interface=None)
+    def subir(self, segredo):
+        api = ApiLocal(Servico(Banco(":memory:")), porta=0, pasta_interface=None, segredo_instancia=segredo)
         t = servir_em_thread(api)
-        try:
-            self.assertIs(cli._ja_no_ar(api.porta), True)
-            with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "_abrir_navegador") as abrir:
-                self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", "app", "--porta", str(api.porta)]), 0)
-                abrir.assert_called_once_with(f"http://127.0.0.1:{api.porta}/")
-                self.assertFalse(Path(d, "b.sqlite3").exists(), "com o app no ar, o segundo clique não abre o banco")
-        finally:
+
+        def fim():
             api.shutdown()
             api.server_close()
             t.join(5)
+        self.addCleanup(fim)
+        return api
+
+    def test_ja_no_ar_so_abre_a_janela(self):
+        with tempfile.TemporaryDirectory() as d:
+            segredo = cli._gravar_chave_instancia(Path(d) / "instancia.chave")
+            api = self.subir(segredo)
+            self.assertEqual(cli._ja_no_ar(api.porta, Path(d) / "instancia.chave"), cli.NOSSO)
+            with mock.patch.object(cli, "_abrir_navegador") as abrir:
+                self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", "app", "--porta", str(api.porta)]), 0)
+                abrir.assert_called_once_with(f"http://127.0.0.1:{api.porta}/")
+            self.assertFalse(Path(d, "b.sqlite3").exists(), "com o app no ar, o segundo clique não abre o banco")
+
+    def test_impostor_na_porta_nao_ganha_a_janela(self):
+        """Quem responde "SentinelScope" sem provar o segredo da pasta de dados não recebe a janela (nem o token)."""
+        with tempfile.TemporaryDirectory() as d:
+            chave = Path(d) / "instancia.chave"
+            casos = {"sem segredo": None, "segredo de outro": b"x" * 32}
+            for caso, segredo in casos.items():
+                with self.subTest(caso):
+                    cli._gravar_chave_instancia(chave)  # o arquivo existe (de uma abertura antiga), mas não bate
+                    api = self.subir(segredo)
+                    self.assertEqual(cli._ja_no_ar(api.porta, chave), cli.SEM_PROVA)
+                    erro = io.StringIO()
+                    with mock.patch.object(cli, "_abrir_navegador") as abrir, contextlib.redirect_stderr(erro), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", "app", "--porta", str(api.porta)]), 1)
+                    abrir.assert_not_called()
+                    self.assertIn("não provou ser este app", erro.getvalue())
+            chave.unlink()
+            api = self.subir(b"y" * 32)
+            self.assertEqual(cli._ja_no_ar(api.porta, chave), cli.SEM_PROVA, "sem o arquivo, não há como provar")
+
+    def test_saude_so_prova_com_desafio_valido(self):
+        api = self.subir(b"z" * 32)
+        c = http.client.HTTPConnection("127.0.0.1", api.porta, timeout=5)
+        for desafio, tem in (("ab" * 16, True), ("curto", False), ("<script>" * 8, False), ("", False)):
+            c.request("GET", f"/api/saude?desafio={desafio}", headers={"Host": f"127.0.0.1:{api.porta}"})
+            self.assertEqual("prova" in json.loads(c.getresponse().read()), tem, desafio)
+        c.close()
 
     def test_porta_com_outro_programa(self):
         with Laboratorio() as lab, tempfile.TemporaryDirectory() as d:
-            self.assertIsNone(cli._ja_no_ar(lab.porta))
+            self.assertEqual(cli._ja_no_ar(lab.porta, Path(d) / "instancia.chave"), cli.OUTRO)
             erro = io.StringIO()
             with contextlib.redirect_stderr(erro), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", "app", "--porta", str(lab.porta),
                                            "--sem-navegador"]), 1)
             self.assertIn("outro programa", erro.getvalue())
 
+    def test_um_app_por_pasta_de_dados(self):
+        """Outro app no mesmo banco, noutra porta, não abre: marcaria como interrompida a execução viva do primeiro e
+        trocaria o segredo dele."""
+        import socket
+        with tempfile.TemporaryDirectory() as d, socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            porta = s.getsockname()[1]
+            s.close()
+            trava = cli._travar_instancia(Path(d) / "instancia.lock")
+            self.assertIsNotNone(trava)
+            try:
+                self.assertIsNone(cli._travar_instancia(Path(d) / "instancia.lock"), "a trava é exclusiva")
+                for comando in (["app", "--sem-navegador", "--sem-laboratorio"], ["api"]):
+                    with self.subTest(comando[0]):
+                        erro = io.StringIO()
+                        with contextlib.redirect_stderr(erro), contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", *comando, "--porta", str(porta)]), 1)
+                        self.assertIn("Já há um SentinelScope aberto", erro.getvalue())
+                        self.assertFalse(Path(d, "b.sqlite3").exists(), "nem abre o banco")
+                        self.assertFalse(Path(d, "instancia.chave").exists())
+            finally:
+                trava.close()
+            outra = cli._travar_instancia(Path(d) / "instancia.lock")
+            self.assertIsNotNone(outra, "fechou, soltou")
+            outra.close()
+
+    def test_porta_ocupada_no_bind_nao_deixa_chave(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, mock.patch("sentinelscope.api.ApiLocal",
+                                                            side_effect=OSError("porta ocupada")):
+            erro = io.StringIO()
+            with contextlib.redirect_stderr(erro), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["--banco", f"{d}/b.sqlite3", "app", "--sem-navegador", "--sem-laboratorio",
+                                           "--porta", "1"]), 2)
+            self.assertIn("porta ocupada", erro.getvalue())
+            self.assertFalse(Path(d, "instancia.chave").exists())
+            trava = cli._travar_instancia(Path(d) / "instancia.lock")
+            self.assertIsNotNone(trava, "a trava foi solta")
+            trava.close()
+
     def test_porta_livre(self):
         import socket
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             porta = s.getsockname()[1]
-        self.assertIs(cli._ja_no_ar(porta), False)
+        self.assertEqual(cli._ja_no_ar(porta, Path("nao-existe.chave")), cli.LIVRE)
 
     def test_codigo_de_primeiro_acesso_no_disco(self):
         with tempfile.TemporaryDirectory() as d:

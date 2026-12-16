@@ -12,6 +12,8 @@ Defesas da própria API (ameaça A18 do plano de segurança):
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import re
@@ -65,11 +67,12 @@ class ApiLocal(ThreadingHTTPServer):
 
     def __init__(self, servico: Servico, porta: int = 8770, host: str = "127.0.0.1",
                  pasta_interface: Path | None = PASTA_INTERFACE, laboratorio_url: str | None = None,
-                 arquivo_primeiro_acesso: Path | None = None):
+                 arquivo_primeiro_acesso: Path | None = None, segredo_instancia: bytes | None = None):
         self.address_family = _familia_loopback(host)
         super().__init__((host, porta), _Manipulador)
         self.servico = servico
         self.laboratorio_url = laboratorio_url
+        self.segredo_instancia = segredo_instancia
         self.arquivo_primeiro_acesso = Path(arquivo_primeiro_acesso) if arquivo_primeiro_acesso else None
         self.pasta_interface = Path(pasta_interface).resolve() if pasta_interface else None
         p = self.server_address[1]
@@ -105,10 +108,14 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/projetos/(\d+)/execucoes", "listar_execucoes"),
     ("POST", r"/api/projetos/(\d+)/execucoes", "solicitar"),
     ("GET", r"/api/projetos/(\d+)/achados", "achados"),
+    ("GET", r"/api/execucoes/pendentes", "pendentes"),
     ("GET", r"/api/execucoes/(\d+)", "ver_execucao"),
     ("POST", r"/api/execucoes/(\d+)/decisao", "decidir"),
     ("POST", r"/api/execucoes/(\d+)/iniciar", "iniciar"),
     ("POST", r"/api/execucoes/(\d+)/(pausar|retomar|parar)", "controlar"),
+    ("POST", r"/api/execucoes/(\d+)/continuar", "continuar"),
+    ("POST", r"/api/execucoes/(\d+)/encerrar", "encerrar"),
+    ("POST", r"/api/desligar", "desligar"),
     ("GET", r"/api/achados/(\d+)/evidencias", "evidencias"),
     ("POST", r"/api/achados/(\d+)/status", "status_achado"),
     ("GET", r"/api/auditoria", "auditoria"),
@@ -285,9 +292,14 @@ class _Manipulador(BaseHTTPRequestHandler):
         return self.server.servico
 
     def r_saude(self, u, c, q):
-        return 200, {"ok": True, "nome": "SentinelScope", "versao": __version__, "modo": "passivo",
-                     "testes_ativos": False, "so_loopback": SO_LOOPBACK,
-                     "primeiro_acesso": self.s.primeiro_acesso_aberto, "laboratorio": self.server.laboratorio_url}
+        saude = {"ok": True, "nome": "SentinelScope", "versao": __version__, "modo": "passivo",
+                 "testes_ativos": False, "so_loopback": SO_LOOPBACK,
+                 "primeiro_acesso": self.s.primeiro_acesso_aberto, "laboratorio": self.server.laboratorio_url}
+        desafio = q.get("desafio", "")
+        if self.server.segredo_instancia and re.fullmatch(r"[0-9a-f]{32,128}", desafio):
+            # prova para o atalho de que esta porta é o app que gravou instancia.chave (veja __main__._ja_no_ar)
+            saude["prova"] = hmac.new(self.server.segredo_instancia, desafio.encode("ascii"), hashlib.sha256).hexdigest()
+        return 200, saude
 
     def r_primeiro_acesso(self, u, c, q):
         try:
@@ -367,6 +379,21 @@ class _Manipulador(BaseHTTPRequestHandler):
 
     def r_controlar(self, u, c, q, eid, acao):
         return 200, getattr(self.s, acao)(u, int(eid))
+
+    def r_pendentes(self, u, c, q):
+        return 200, self.s.pendentes()
+
+    def r_continuar(self, u, c, q, eid):
+        return 202, self.s.continuar_execucao(u, int(eid), em_segundo_plano=True)
+
+    def r_encerrar(self, u, c, q, eid):
+        return 200, self.s.encerrar_interrompida(u, int(eid))
+
+    def r_desligar(self, u, c, q):
+        interrompidas = self.s.desligar(u)
+        # a resposta sai primeiro; o servidor para logo depois, noutra thread (shutdown() espera o laço do servidor)
+        threading.Timer(0.3, self.server.shutdown).start()
+        return 202, {"desligando": True, "interrompidas": interrompidas}
 
     def r_achados(self, u, c, q, pid):
         return 200, self.s.achados(int(pid))

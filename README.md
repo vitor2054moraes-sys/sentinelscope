@@ -49,8 +49,20 @@ python -m sentinelscope auditoria                     # confere a cadeia de hash
 ```
 
 O `app` sobe a API e a interface em http://127.0.0.1:8770/, o laboratório em http://127.0.0.1:8771/ e abre o
-navegador (no Windows, o Edge em modo app). Rodar de novo com o app no ar só abre a janela. Opções:
-`--sem-laboratorio`, `--sem-navegador`, `--porta`, `--porta-laboratorio`.
+navegador (no Windows, o Edge em modo app). Rodar de novo com o app no ar só abre a janela, e só se quem responde na
+porta provar que é este app: o app grava um segredo em `instancia.chave`, na pasta de dados (só do dono, apagado ao
+sair), e responde ao desafio do atalho com um HMAC dele. Outro programa na porta, mesmo dizendo "SentinelScope", não
+recebe a janela (nem o token): aparece um aviso. Um só app por pasta de dados (trava em `instancia.lock`): abrir
+outro, mesmo noutra porta, também só avisa. Opções: `--sem-laboratorio`, `--sem-navegador`, `--porta`,
+`--porta-laboratorio`.
+
+**Desligar e execuções interrompidas.** Fechar a janela não desliga o app. O botão "Desligar o app" (admin, aprovador
+ou operador) avisa antes quais execuções vão ser interrompidas; o que já terminou fica gravado, alvo a alvo. Se o app
+fechar de outro jeito (queda, desligar o computador), a execução que ficou "executando" vira "interrompida" na próxima
+abertura. Ao entrar, a interface pergunta se deseja continuar: **Continuar** roda só os alvos que faltam, com a mesma
+aprovação, e confere de novo aprovação, escopo e período (escopo mudado = peça execução nova); as requisições já
+feitas contam para os tetos aprovados, e a duração máxima conta de novo. **Não continuar** deixa a execução como
+parada.
 
 Os dados ficam fora da pasta do projeto e do git: no Windows, `%LOCALAPPDATA%\SentinelScope`; em outro sistema,
 `$XDG_DATA_HOME/sentinelscope` (ou `~/.local/share/sentinelscope`). `SENTINELSCOPE_PASTA_DADOS` ou `--banco` trocam
@@ -67,7 +79,8 @@ novo. A página não carrega nada de fora e só fala com `/api/` da mesma origem
 A API pede o token no cabeçalho `Authorization: Bearer <token>` e só aceita `Host` 127.0.0.1 ou localhost.
 Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /api/projetos/<id>/escopo`,
 `POST /api/projetos/<id>/verificar`, `POST /api/projetos/<id>/execucoes`, `POST /api/execucoes/<id>/decisao`,
-`POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `GET /api/projetos/<id>/execucoes`,
+`POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `POST /api/execucoes/<id>/continuar|encerrar`,
+`GET /api/execucoes/pendentes`, `POST /api/desligar`, `GET /api/projetos/<id>/execucoes`,
 `GET /api/projetos/<id>/achados`, `GET /api/auditoria/verificar`, `GET|POST /api/usuarios` (admin) e
 `POST /api/primeiro-acesso` (só com banco sem usuário e o código).
 

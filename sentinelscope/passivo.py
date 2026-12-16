@@ -59,6 +59,7 @@ class ResultadoChecagem:
     erros: list[dict] = field(default_factory=list)
     redirecionamentos: list[dict] = field(default_factory=list)
     parada: str = ""
+    alvos_feitos: list[str] = field(default_factory=list)  # na ordem; um alvo interrompido no meio não entra
 
     def resumo(self) -> dict:
         return {"requisicoes": self.requisicoes, "bloqueios": len(self.bloqueios), "erros": len(self.erros),
@@ -259,63 +260,80 @@ class ChecagemPassiva:
             # de novo DEPOIS da espera: uma pausa ou a espera da taxa podem durar minutos, e o período (ou o escopo)
             # pode vencer nesse meio. A conferência que vale é a da hora de conectar.
             self.antes_de_cada()
+            # registrada antes de conectar: se a requisição falhar, ou o processo cair com ela no ar, ela conta igual
+            # para os tetos aprovados quando a execução continuar (veja Servico._requisicoes_feitas)
+            self.registrar(acao="requisicao.tentada", resultado="ok",
+                           detalhes={"url": redigir_url(url.texto()), "ativo": url.ativo})
             resp = get_fixado(decisao, tempo_limite=self.controle.limites.tempo_limite_s, fabrica=self.fabrica,
                               so_loopback=self.so_loopback)
         res.requisicoes += 1
         self.registrar(acao="requisicao.feita", resultado="ok",
-                       detalhes={"url": redigir_url(url.texto()), "ip": resp.ip, "status": resp.status})
+                       detalhes={"url": redigir_url(url.texto()), "ativo": url.ativo, "ip": resp.ip,
+                                 "status": resp.status})
         return resp
 
-    def executar(self, alvos: list[str]) -> ResultadoChecagem:
+    def executar(self, alvos: list[str], ao_terminar_alvo=None) -> ResultadoChecagem:
+        """`ao_terminar_alvo(alvo, achados_novos, res)` é chamado quando cada alvo termina (com ou sem achado): quem
+        chama grava na hora, e um processo que cai no meio não perde o que já foi feito."""
         res = ResultadoChecagem()
         vistos: dict[str, Achado] = {}
+        entregues: set[str] = set()
         try:
             for alvo in alvos:
-                decisao = self.escopo.verificar_url(alvo, self.resolvedor)
-                saltos = 0
-                while True:
-                    if not decisao.permitido:
-                        self._bloquear(res, decisao, "redirecionamento.bloqueado" if saltos else "requisicao.bloqueada")
-                        break
-                    try:
-                        resp = self._uma(res, decisao)
-                    except LimiteDoAlvo as e:
-                        res.erros.append({"alvo": redigir_url(decisao.alvo), "erro": str(e)})
-                        self.registrar(acao="requisicao.limite_do_alvo", resultado="negado",
-                                       detalhes={"alvo": redigir_url(decisao.alvo), "erro": str(e)})
-                        break
-                    except (ConexaoRecusada, ErroEscopo) as e:
-                        self._bloquear(res, Decisao(False, str(e), decisao.alvo))
-                        break
-                    except (OSError, ValueError, http.client.HTTPException) as e:  # conexão recusada, tempo, resposta inválida
-                        erro = {"alvo": redigir_url(decisao.alvo), "erro": f"{type(e).__name__}: {redigir_texto(str(e))}"}
-                        res.erros.append(erro)
-                        self.registrar(acao="requisicao.erro", resultado="erro", detalhes=erro)
-                        break
-                    for a in analisar_resposta(decisao.url, resp):
-                        vistos.setdefault(a.chave_dedup, a)
-                    destino_txt = resp.cabecalho("Location") if 300 <= resp.status < 400 else None
-                    if not destino_txt:
-                        break
-                    try:
-                        destino = resolver_referencia(decisao.url, destino_txt)
-                        nova = self.escopo.verificar_url(destino, self.resolvedor)
-                    except ErroEscopo as e:
-                        nova = Decisao(False, f"Location recusado: {e}", destino_txt, None, (), self.escopo.hash)
-                    seguido = nova.permitido and saltos < self.max_redirecionamentos
-                    registro = {"de": redigir_url(decisao.url.texto()), "para": redigir_url(nova.alvo),
-                                "dentro_do_escopo": nova.permitido, "seguido": seguido, "motivo": nova.motivo}
-                    res.redirecionamentos.append(registro)
-                    if not nova.permitido:
-                        self._bloquear(res, nova, "redirecionamento.bloqueado")
-                        break
-                    if not seguido:
-                        self.registrar(acao="redirecionamento.anotado", resultado="ok", detalhes=registro)
-                        break
-                    saltos += 1
-                    decisao = nova
+                self._um_alvo(res, alvo, vistos)
+                res.alvos_feitos.append(alvo)
+                if ao_terminar_alvo is not None:
+                    novos = [a for k, a in vistos.items() if k not in entregues]
+                    entregues.update(a.chave_dedup for a in novos)
+                    ao_terminar_alvo(alvo, novos, res)
         except (ExecucaoParada, ForaDoPeriodo) as e:  # parada, limite global ou período vencido: para tudo
             res.parada = str(e)
             self.registrar(acao="execucao.interrompida", resultado="ok", detalhes={"motivo": str(e)})
         res.achados = list(vistos.values())
         return res
+
+    def _um_alvo(self, res: ResultadoChecagem, alvo: str, vistos: dict[str, Achado]) -> None:
+        """Um alvo (com os redirecionamentos seguidos). Parada, limite global e período vencido sobem para executar."""
+        decisao = self.escopo.verificar_url(alvo, self.resolvedor)
+        saltos = 0
+        while True:
+            if not decisao.permitido:
+                self._bloquear(res, decisao, "redirecionamento.bloqueado" if saltos else "requisicao.bloqueada")
+                break
+            try:
+                resp = self._uma(res, decisao)
+            except LimiteDoAlvo as e:
+                res.erros.append({"alvo": redigir_url(decisao.alvo), "erro": str(e)})
+                self.registrar(acao="requisicao.limite_do_alvo", resultado="negado",
+                               detalhes={"alvo": redigir_url(decisao.alvo), "erro": str(e)})
+                break
+            except (ConexaoRecusada, ErroEscopo) as e:
+                self._bloquear(res, Decisao(False, str(e), decisao.alvo))
+                break
+            except (OSError, ValueError, http.client.HTTPException) as e:  # conexão recusada, tempo, resposta inválida
+                erro = {"alvo": redigir_url(decisao.alvo), "erro": f"{type(e).__name__}: {redigir_texto(str(e))}"}
+                res.erros.append(erro)
+                self.registrar(acao="requisicao.erro", resultado="erro", detalhes=erro)
+                break
+            for a in analisar_resposta(decisao.url, resp):
+                vistos.setdefault(a.chave_dedup, a)
+            destino_txt = resp.cabecalho("Location") if 300 <= resp.status < 400 else None
+            if not destino_txt:
+                break
+            try:
+                destino = resolver_referencia(decisao.url, destino_txt)
+                nova = self.escopo.verificar_url(destino, self.resolvedor)
+            except ErroEscopo as e:
+                nova = Decisao(False, f"Location recusado: {e}", destino_txt, None, (), self.escopo.hash)
+            seguido = nova.permitido and saltos < self.max_redirecionamentos
+            registro = {"de": redigir_url(decisao.url.texto()), "para": redigir_url(nova.alvo),
+                        "dentro_do_escopo": nova.permitido, "seguido": seguido, "motivo": nova.motivo}
+            res.redirecionamentos.append(registro)
+            if not nova.permitido:
+                self._bloquear(res, nova, "redirecionamento.bloqueado")
+                break
+            if not seguido:
+                self.registrar(acao="redirecionamento.anotado", resultado="ok", detalhes=registro)
+                break
+            saltos += 1
+            decisao = nova

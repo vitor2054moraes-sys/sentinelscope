@@ -10,6 +10,25 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+EXECUCOES = """CREATE TABLE IF NOT EXISTS execucoes (
+    id                 INTEGER PRIMARY KEY,
+    projeto_id         INTEGER NOT NULL REFERENCES projetos(id),
+    ferramenta         TEXT NOT NULL,
+    modo               TEXT NOT NULL CHECK (modo IN ('passivo', 'ativo')),
+    alvos_json         TEXT NOT NULL,
+    limites_json       TEXT NOT NULL,
+    escopo_hash        TEXT NOT NULL,
+    solicitada_por     INTEGER NOT NULL REFERENCES usuarios(id),
+    solicitada_em      TEXT NOT NULL,
+    frase_confirmacao  TEXT NOT NULL,
+    estado             TEXT NOT NULL CHECK (estado IN ('aguardando_aprovacao', 'aprovada', 'recusada', 'executando',
+                                                       'pausada', 'parada', 'concluida', 'erro', 'interrompida')),
+    iniciada_em        TEXT,
+    terminada_em       TEXT,
+    resumo_json        TEXT NOT NULL DEFAULT '{}'
+);
+"""
+
 ESQUEMA = """
 PRAGMA foreign_keys = ON;
 
@@ -54,24 +73,7 @@ CREATE TABLE IF NOT EXISTS escopo_itens (
     UNIQUE (projeto_id, efeito, tipo, valor)
 );
 
-CREATE TABLE IF NOT EXISTS execucoes (
-    id                 INTEGER PRIMARY KEY,
-    projeto_id         INTEGER NOT NULL REFERENCES projetos(id),
-    ferramenta         TEXT NOT NULL,
-    modo               TEXT NOT NULL CHECK (modo IN ('passivo', 'ativo')),
-    alvos_json         TEXT NOT NULL,
-    limites_json       TEXT NOT NULL,
-    escopo_hash        TEXT NOT NULL,
-    solicitada_por     INTEGER NOT NULL REFERENCES usuarios(id),
-    solicitada_em      TEXT NOT NULL,
-    frase_confirmacao  TEXT NOT NULL,
-    estado             TEXT NOT NULL CHECK (estado IN ('aguardando_aprovacao', 'aprovada', 'recusada', 'executando',
-                                                       'pausada', 'parada', 'concluida', 'erro')),
-    iniciada_em        TEXT,
-    terminada_em       TEXT,
-    resumo_json        TEXT NOT NULL DEFAULT '{}'
-);
-
+{EXECUCOES}
 CREATE TABLE IF NOT EXISTS aprovacoes (
     id            INTEGER PRIMARY KEY,
     execucao_id   INTEGER NOT NULL REFERENCES execucoes(id),
@@ -135,7 +137,7 @@ BEGIN SELECT RAISE(ABORT, 'auditoria: trilha só de acréscimo (UPDATE recusado)
 
 CREATE TRIGGER IF NOT EXISTS auditoria_sem_delete BEFORE DELETE ON auditoria
 BEGIN SELECT RAISE(ABORT, 'auditoria: trilha só de acréscimo (DELETE recusado)'); END;
-"""
+""".replace("{EXECUCOES}", EXECUCOES)
 
 
 def agora_utc() -> str:
@@ -154,6 +156,40 @@ class Banco:
         self.con.row_factory = sqlite3.Row
         with self.trava:
             self.con.executescript(ESQUEMA)
+            self._migrar()
+
+    def _migrar(self) -> None:
+        """Banco criado antes do estado 'interrompida' (15/12/2026): refaz a tabela `execucoes` com a regra nova.
+
+        O SQLite não muda um CHECK no lugar. O caminho é o recomendado por ele: chaves estrangeiras desligadas, tabela
+        nova, cópia de TODAS as linhas, troca de nome e conferência das chaves, tudo numa transação (ou entra tudo,
+        ou nada). A auditoria e as outras tabelas não são tocadas."""
+        linha = self.con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'execucoes'").fetchone()
+        if linha is None or "'interrompida'" in linha[0]:
+            return
+        self.con.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                antes = self.con.execute("SELECT count(*) FROM execucoes").fetchone()[0]
+                self.con.execute(EXECUCOES.replace("CREATE TABLE IF NOT EXISTS execucoes (",
+                                                   "CREATE TABLE execucoes_nova ("))
+                colunas = ", ".join(f'"{c[1]}"' for c in self.con.execute("PRAGMA table_info(execucoes)"))
+                self.con.execute(f"INSERT INTO execucoes_nova ({colunas}) SELECT {colunas} FROM execucoes")
+                self.con.execute("DROP TABLE execucoes")
+                self.con.execute("ALTER TABLE execucoes_nova RENAME TO execucoes")
+                depois = self.con.execute("SELECT count(*) FROM execucoes").fetchone()[0]
+                # só o que a troca pode quebrar: quem aponta para execucoes (um problema antigo noutra tabela não
+                # pode impedir o app de abrir)
+                quebradas = [r for r in self.con.execute("PRAGMA foreign_key_check") if r[2] == "execucoes"]
+                if depois != antes or quebradas:
+                    raise sqlite3.IntegrityError("migração de execucoes não conferiu: nada foi mudado")
+                self.con.execute("COMMIT")
+            except BaseException:
+                self.con.execute("ROLLBACK")
+                raise
+        finally:
+            self.con.execute("PRAGMA foreign_keys = ON")
 
     def executar(self, sql: str, parametros=()) -> sqlite3.Cursor:
         with self.trava:

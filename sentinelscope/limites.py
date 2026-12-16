@@ -77,7 +77,10 @@ ESTADOS = ("pronta", "executando", "pausada", "parada", "concluida")
 
 
 class ControleExecucao:
-    def __init__(self, limites: Limites, relogio=time.monotonic):
+    def __init__(self, limites: Limites, relogio=time.monotonic, ja_feitas: int = 0,
+                 por_alvo_feitas: dict[str, int] | None = None):
+        """`ja_feitas`/`por_alvo_feitas`: requisições que a MESMA execução já fez antes de ser interrompida. Na
+        continuação elas contam para os tetos aprovados (a continuação não ganha um orçamento novo)."""
         self.limites = limites
         self._relogio = relogio
         self._cond = threading.Condition()
@@ -86,8 +89,8 @@ class ControleExecucao:
         self._inicio: float | None = None
         self._proxima_vez = 0.0
         self._em_andamento = 0
-        self.total = 0
-        self.por_alvo: Counter[str] = Counter()
+        self.total = int(ja_feitas)
+        self.por_alvo: Counter[str] = Counter(por_alvo_feitas or {})
 
     # ---- estado
     @property

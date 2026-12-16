@@ -187,3 +187,12 @@ form > div, form > button, form > .aviso { margin-top: 10px; }
 td.lista-alvos { white-space: pre-line; }
 #tabela-execucoes .botoes input { width: 220px; }
 form[hidden], .painel[hidden] { display: none; }
+
+/* ---------- diálogos (desligar e interrompidas) ---------- */
+dialog { background: var(--superficie); color: var(--texto); border: 1px solid var(--borda); border-radius: var(--raio); padding: 18px 20px; max-width: min(640px, 92vw); }
+dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog h2 { margin-top: 0; }
+.lista-pendentes { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 8px; }
+.lista-pendentes li { background: var(--superficie-2); border: 1px solid var(--borda); border-radius: 6px; padding: 8px 12px; }
+.lista-pendentes li p { margin: 0 0 6px; }
+.rodape-menu p { margin: 8px 0 0; }

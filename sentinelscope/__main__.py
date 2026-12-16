@@ -12,8 +12,11 @@ O banco fica fora da pasta do projeto (veja `sentinelscope/locais.py`; no Window
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -51,20 +54,56 @@ def _usuario(args) -> int:
 
 def _api(args) -> int:
     from .api import ApiLocal
-    srv = Servico(Banco(_banco(args)))
-    codigo = srv.abrir_primeiro_acesso()
-    api = ApiLocal(srv, porta=args.porta)
-    print(f"SentinelScope em http://{HOST}:{api.porta}/ (só loopback; Ctrl+C para parar).")
-    print("Modo passivo; testes ativos e ferramentas externas desligados.")
-    if codigo:
-        print(f"Nenhum usuário ainda. Código de primeiro acesso (vale até fechar): {codigo}")
+    banco = _banco(args)
+    trava = _travar_instancia(locais.arquivo_trava_instancia(banco))
+    if trava is None:
+        _avisar(JA_ABERTO)
+        return 1
     try:
-        api.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        srv = Servico(Banco(banco))
+        codigo = srv.abrir_primeiro_acesso()
+        chave = locais.arquivo_chave_instancia(banco)
+        segredo = secrets.token_bytes(32)
+        api = ApiLocal(srv, porta=args.porta, segredo_instancia=segredo)
+        _gravar_chave_instancia(chave, segredo)  # só depois do bind: porta ocupada não deixa chave para trás
+        print(f"SentinelScope em http://{HOST}:{api.porta}/ (só loopback; Ctrl+C para parar).")
+        print("Modo passivo; testes ativos e ferramentas externas desligados.")
+        if codigo:
+            print(f"Nenhum usuário ainda. Código de primeiro acesso (vale até fechar): {codigo}")
+        try:
+            api.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            api.server_close()
+            chave.unlink(missing_ok=True)
     finally:
-        api.server_close()
+        trava.close()
     return 0
+
+
+JA_ABERTO = ("Já há um SentinelScope aberto com esta pasta de dados (talvez noutra porta). Use a janela dele, ou "
+             "desligue-o, e abra de novo.")
+
+
+def _travar_instancia(arquivo: Path):
+    """Trava exclusiva da pasta de dados, guardada enquanto o processo vive (o sistema solta se ele cair). Sem ela,
+    dois apps no mesmo banco marcariam como interrompida a execução viva do outro e trocariam o segredo um do
+    outro. Devolve o arquivo aberto (feche para soltar) ou None se outro processo já tem a trava."""
+    _pasta_privada(arquivo.parent)
+    f = open(arquivo, "a+b")  # noqa: SIM115 — fica aberto de propósito
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 class _SemRedirecionar(urllib.request.HTTPRedirectHandler):
@@ -72,18 +111,49 @@ class _SemRedirecionar(urllib.request.HTTPRedirectHandler):
         return None  # quem responde na porta não manda o atalho para outro lugar
 
 
-def _ja_no_ar(porta: int) -> bool | None:
-    """True = o SentinelScope já responde na porta; None = a porta está com OUTRO programa; False = livre.
+LIVRE, NOSSO, OUTRO, SEM_PROVA = "livre", "nosso", "outro", "sem_prova"
+
+
+def _ja_no_ar(porta: int, arquivo_chave: Path) -> str:
+    """Quem está na porta: LIVRE; NOSSO (o app deste banco, que PROVOU ter o segredo de `instancia.chave`); OUTRO
+    programa; ou SEM_PROVA (diz ser SentinelScope, mas não prova: pode ser um impostor esperando o token).
+
+    A prova é HMAC-SHA256 de um desafio aleatório com o segredo que só o app no ar e o dono da pasta de dados leem.
     Sem proxy do sistema (a pergunta é ao próprio computador), sem seguir redirecionamento, lendo no máximo 4 KB."""
+    desafio = secrets.token_hex(16)
     abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SemRedirecionar)
     try:
-        with abridor.open(f"http://{HOST}:{porta}/api/saude", timeout=1.5) as r:
+        with abridor.open(f"http://{HOST}:{porta}/api/saude?desafio={desafio}", timeout=1.5) as r:
             corpo = json.loads(r.read(4096).decode("utf-8"))
-        return True if isinstance(corpo, dict) and corpo.get("nome") == "SentinelScope" else None
     except Exception:  # noqa: BLE001 — qualquer resposta estranha: confere só se a porta está ocupada
         with socket.socket() as s:
             s.settimeout(0.5)
-            return None if s.connect_ex((HOST, porta)) == 0 else False
+            return OUTRO if s.connect_ex((HOST, porta)) == 0 else LIVRE
+    if not isinstance(corpo, dict) or corpo.get("nome") != "SentinelScope":
+        return OUTRO
+    try:
+        segredo = bytes.fromhex(arquivo_chave.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return SEM_PROVA
+    esperado = hmac.new(segredo, desafio.encode("ascii"), hashlib.sha256).hexdigest()
+    prova = corpo.get("prova")
+    return NOSSO if isinstance(prova, str) and hmac.compare_digest(prova, esperado) else SEM_PROVA
+
+
+def _avisar(mensagem: str) -> None:
+    """Erro para quem abriu pelo atalho: sem janela de terminal, vira uma caixa de aviso do Windows."""
+    print(f"erro: {mensagem}", file=sys.stderr)
+    if SEM_JANELA and os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, mensagem, "SentinelScope", 0x30)  # 0x30 = ícone de aviso
+
+
+def _gravar_chave_instancia(arquivo: Path, segredo: bytes | None = None) -> bytes:
+    segredo = segredo or secrets.token_bytes(32)
+    _pasta_privada(arquivo.parent)
+    with _escrever_privado(arquivo) as f:
+        f.write(segredo.hex() + "\n")
+    return segredo
 
 
 def _abrir_navegador(url: str) -> None:
@@ -139,17 +209,40 @@ def _app(args) -> int:
     if SEM_JANELA:
         _saida_em_arquivo(banco.parent)
     url = f"http://{HOST}:{args.porta}/"
-    no_ar = _ja_no_ar(args.porta)
-    if no_ar:  # clicou no atalho com o app já aberto: só abre a janela
+    chave = locais.arquivo_chave_instancia(banco)
+    no_ar = _ja_no_ar(args.porta, chave)
+    if no_ar == NOSSO:  # clicou no atalho com o app já aberto: só abre a janela
         if not args.sem_navegador:
             _abrir_navegador(url)
         return 0
-    if no_ar is None:
-        print(f"erro: a porta {args.porta} está com outro programa; feche-o ou use --porta", file=sys.stderr)
+    if no_ar == SEM_PROVA:
+        _avisar(f"Na porta {args.porta} há um programa que se apresenta como SentinelScope, mas não provou ser este "
+                "app (não tem o segredo da pasta de dados). Por segurança a janela não foi aberta: não digite seu "
+                "token ali. Feche esse programa (Gerenciador de Tarefas) e abra o SentinelScope de novo.")
         return 1
-    from .api import ApiLocal
+    if no_ar == OUTRO:
+        _avisar(f"A porta {args.porta} está com outro programa. Feche-o (ou use --porta) e abra o SentinelScope "
+                "de novo.")
+        return 1
     _pasta_privada(banco.parent)  # o banco nasce dentro de uma pasta só do dono
+    trava = _travar_instancia(locais.arquivo_trava_instancia(banco))
+    if trava is None:  # outro app no ar com esta pasta, noutra porta
+        _avisar(JA_ABERTO)
+        return 1
+    try:
+        return _app_no_ar(args, banco, url, chave)
+    finally:
+        trava.close()
+
+
+def _app_no_ar(args, banco: Path, url: str, chave: Path) -> int:
+    """O app de fato, já com a trava da pasta de dados."""
+    from .api import ApiLocal
     srv = Servico(Banco(banco))
+    interrompidas = srv.recuperar_interrompidas()  # só aqui, com a trava: nenhum outro app usa este banco
+    if interrompidas:
+        print(f"Execuções que ficaram pela metade, agora interrompidas: {interrompidas} (a interface pergunta se "
+              "continua)")
     arquivo = locais.arquivo_primeiro_acesso(banco)
     _gravar_primeiro_acesso(arquivo, srv.abrir_primeiro_acesso())
     lab = None
@@ -164,8 +257,16 @@ def _app(args) -> int:
                   file=sys.stderr)
         else:
             threading.Thread(target=lab.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
-    api = ApiLocal(srv, porta=args.porta, laboratorio_url=lab.url() if lab else None,
-                   arquivo_primeiro_acesso=arquivo)
+    segredo = secrets.token_bytes(32)
+    try:
+        api = ApiLocal(srv, porta=args.porta, laboratorio_url=lab.url() if lab else None,
+                       arquivo_primeiro_acesso=arquivo, segredo_instancia=segredo)
+    except BaseException:
+        if lab:
+            lab.shutdown()
+            lab.server_close()
+        raise
+    _gravar_chave_instancia(chave, segredo)  # só depois do bind: porta ocupada não deixa chave para trás
     print(f"SentinelScope em {url} (só loopback). Banco: {banco}")
     if lab:
         print(f"Laboratório local em {lab.url()}")
@@ -177,6 +278,7 @@ def _app(args) -> int:
         pass
     finally:
         api.server_close()
+        chave.unlink(missing_ok=True)  # o app saiu do ar: o segredo dele não vale mais
         if lab:
             lab.shutdown()
             lab.server_close()

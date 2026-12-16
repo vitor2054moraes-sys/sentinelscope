@@ -42,6 +42,18 @@ class Conflito(Negado):
     pass
 
 
+def _restantes(alvos: list[str], feitos: list[str]) -> list[str]:
+    """Os alvos que não terminaram, na ordem. A checagem segue a ordem, então os feitos são o começo da lista; se
+    não forem (lista editada à mão), tira um de cada feito."""
+    if alvos[:len(feitos)] == list(feitos):
+        return alvos[len(feitos):]
+    falta = list(alvos)
+    for f in feitos:
+        if f in falta:
+            falta.remove(f)
+    return falta
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -60,6 +72,7 @@ class Servico:
         self._threads: dict[int, threading.Thread] = {}
         self._primeiro_acesso: dict | None = None
         self._trava_primeiro_acesso = threading.Lock()
+        self._desligando = False
 
     def _agora_txt(self) -> str:
         return formatar_horario(self.agora())
@@ -382,6 +395,21 @@ class Servico:
             raise erro
         return self.execucao(execucao_id)
 
+    def _conferir_disparo(self, ex: dict, projeto: dict, escopo: Escopo, max_redirecionamentos: int) -> None:
+        """O que vale para iniciar E para continuar: aprovação registrada, só passivo, período e escopo da aprovação."""
+        if self._desligando:
+            raise Conflito("o app está desligando: nada novo começa")
+        aprov = self.banco.um("SELECT 1 FROM aprovacoes WHERE execucao_id = ? AND decisao = 'aprovada'", (ex["id"],))
+        if not aprov:
+            raise Negado("execução sem registro de aprovação")
+        if ex["modo"] != "passivo" or ex["ferramenta"] != FERRAMENTA:
+            raise Negado("só a checagem passiva está ligada nesta etapa")
+        self._exigir_projeto_vigente(projeto)
+        if escopo.hash != ex["escopo_hash"]:
+            raise Negado("o escopo mudou depois da aprovação: peça nova execução e nova aprovação")
+        if not 0 <= int(max_redirecionamentos) <= MAX_REDIRECIONAMENTOS:
+            raise DadosInvalidos(f"max_redirecionamentos entre 0 e {MAX_REDIRECIONAMENTOS}")
+
     def iniciar_execucao(self, autor: Usuario | None, execucao_id: int, *, em_segundo_plano: bool = False,
                          max_redirecionamentos: int = 0) -> dict:
         quem = autor.nome if autor else "anonimo"
@@ -394,42 +422,103 @@ class Servico:
                 raise Negado(f"execução sem aprovação (estado: {ex['estado']})")
             if ex["estado"] != "aprovada":
                 raise Conflito(f"execução já saiu do estado aprovada (estado: {ex['estado']})")
-            aprov = self.banco.um("SELECT 1 FROM aprovacoes WHERE execucao_id = ? AND decisao = 'aprovada'",
-                                  (execucao_id,))
-            if not aprov:
-                raise Negado("execução sem registro de aprovação")
-            if ex["modo"] != "passivo" or ex["ferramenta"] != FERRAMENTA:
-                raise Negado("só a checagem passiva está ligada nesta etapa")
-            self._exigir_projeto_vigente(projeto)
-            if escopo.hash != ex["escopo_hash"]:
-                raise Negado("o escopo mudou depois da solicitação: peça nova execução e nova aprovação")
-            if not 0 <= int(max_redirecionamentos) <= MAX_REDIRECIONAMENTOS:
-                raise DadosInvalidos(f"max_redirecionamentos entre 0 e {MAX_REDIRECIONAMENTOS}")
+            self._conferir_disparo(ex, projeto, escopo, max_redirecionamentos)
         except (Negado, DadosInvalidos) as e:
             self._negar(quem, "execucao.iniciar", e, projeto_id=ex["projeto_id"], escopo_hash=escopo.hash,
                         detalhes={"execucao_id": execucao_id})
             raise
         limites = Limites.de_dict(json.loads(ex["limites_json"]))
-        controle = ControleExecucao(limites)
-        config = {"limites": limites.como_dict(), "max_redirecionamentos": int(max_redirecionamentos)}
+        return self._disparar(autor, ex, projeto, escopo, ControleExecucao(limites), limites,
+                              int(max_redirecionamentos), alvos=json.loads(ex["alvos_json"]), anterior={},
+                              acao="execucao.iniciar", em_segundo_plano=em_segundo_plano)
+
+    def continuar_execucao(self, autor: Usuario | None, execucao_id: int, *, em_segundo_plano: bool = False) -> dict:
+        """Continua uma execução interrompida (app desligado, ou processo que caiu) com a MESMA aprovação: só os alvos
+        que não terminaram, e as requisições já feitas contam para os tetos aprovados. A duração máxima conta de novo
+        a partir da continuação. Escopo mudado, período vencido ou aprovação ausente: recusa (peça execução nova)."""
+        quem = autor.nome if autor else "anonimo"
+        ex = self.execucao(execucao_id)
+        projeto = self.projeto(ex["projeto_id"])
+        escopo = self.escopo(ex["projeto_id"])
+        anterior = json.loads(ex["resumo_json"] or "{}")
+        mr = int(anterior.get("max_redirecionamentos", 0))
+        try:
+            exigir(autor, "execucao.iniciar")
+            if ex["estado"] != "interrompida":
+                raise Conflito(f"só continua execução interrompida (estado: {ex['estado']})")
+            self._conferir_disparo(ex, projeto, escopo, mr)
+        except (Negado, DadosInvalidos) as e:
+            self._negar(quem, "execucao.continuar", e, projeto_id=ex["projeto_id"], escopo_hash=escopo.hash,
+                        detalhes={"execucao_id": execucao_id})
+            raise
+        limites = Limites.de_dict(json.loads(ex["limites_json"]))
+        total, por_alvo = self._requisicoes_feitas(ex, anterior)
+        controle = ControleExecucao(limites, ja_feitas=total, por_alvo_feitas=por_alvo)
+        todos = json.loads(ex["alvos_json"])
+        n = anterior.get("n_alvos_feitos")
+        # pela posição: a lista `alvos_feitos` é gravada redigida e um alvo com `?token=` não bateria com o original
+        alvos = todos[n:] if isinstance(n, int) and 0 <= n <= len(todos) else _restantes(todos, anterior.get(
+            "alvos_feitos", []))
+        return self._disparar(autor, ex, projeto, escopo, controle, limites, mr, alvos=alvos,
+                              anterior=anterior, acao="execucao.continuar", em_segundo_plano=em_segundo_plano)
+
+    def _requisicoes_feitas(self, ex: dict, anterior: dict) -> tuple[int, dict[str, int]]:
+        """Quantas requisições esta execução já gastou, para continuar sem orçamento novo. Fonte: a auditoria (não se
+        perde quando o processo cai). Vale `requisicao.tentada`, gravada antes de conectar (conta também a que deu
+        erro e a que estava no ar na queda); `requisicao.feita` cobre execução gravada antes dela existir. O resumo
+        (`controle.total`) entra como piso."""
+        contas = {"requisicao.tentada": [0, {}], "requisicao.feita": [0, {}]}
+        for linha in self.banco.todos("SELECT acao, detalhes_json FROM auditoria WHERE acao IN "
+                                      "('requisicao.tentada', 'requisicao.feita') AND projeto_id = ?",
+                                      (ex["projeto_id"],)):
+            d = json.loads(linha["detalhes_json"])
+            if d.get("execucao_id") != ex["id"]:
+                continue
+            conta = contas[linha["acao"]]
+            conta[0] += 1
+            if d.get("ativo"):
+                conta[1][d["ativo"]] = conta[1].get(d["ativo"], 0) + 1
+        total, por_alvo = max(contas.values(), key=lambda c: c[0])
+        return max(total, int(anterior.get("requisicoes", 0) or 0)), por_alvo
+
+    def _disparar(self, autor: Usuario, ex: dict, projeto: dict, escopo: Escopo, controle: ControleExecucao,
+                  limites: Limites, mr: int, *, alvos: list[str], anterior: dict, acao: str,
+                  em_segundo_plano: bool) -> dict:
+        execucao_id = ex["id"]
+        de_estado = "aprovada" if acao == "execucao.iniciar" else "interrompida"
+        config = {"limites": limites.como_dict(), "max_redirecionamentos": mr}
+        detalhes = {"execucao_id": execucao_id}
+        if acao == "execucao.continuar":
+            detalhes |= {"alvos_restantes": len(alvos), "requisicoes_ja_feitas": controle.total}
         with self.banco.transacao():
-            # a checagem de estado de cima foi sem trava: dois "iniciar" ao mesmo tempo passam por ela. Só quem
-            # mudar o estado de 'aprovada' para 'executando' ganha o controle; o outro vira conflito, sem tráfego.
-            cur = self.banco.executar("UPDATE execucoes SET estado = 'executando', iniciada_em = ? "
-                                      "WHERE id = ? AND estado = 'aprovada'", (self._agora_txt(), execucao_id))
-            if cur.rowcount == 1:
-                self.auditoria.registrar(usuario=autor.nome, acao="execucao.iniciar", resultado="ok",
-                                         projeto_id=ex["projeto_id"], ferramenta=ex["ferramenta"],
-                                         escopo_hash=escopo.hash, configuracao=config,
-                                         detalhes={"execucao_id": execucao_id})
+            # a checagem de estado de cima foi sem trava: dois pedidos ao mesmo tempo passam por ela. Só quem mudar o
+            # estado para 'executando' ganha o controle; o outro vira conflito, sem tráfego. `desligar` liga a flag
+            # e tira a lista de controles sob esta mesma trava: ou a execução entra na lista dele, ou não começa.
+            if self._desligando:
+                cur = None
+            elif de_estado == "aprovada":
+                cur = self.banco.executar("UPDATE execucoes SET estado = 'executando', iniciada_em = ? "
+                                          "WHERE id = ? AND estado = 'aprovada'", (self._agora_txt(), execucao_id))
+            else:
+                cur = self.banco.executar("UPDATE execucoes SET estado = 'executando', terminada_em = NULL "
+                                          "WHERE id = ? AND estado = 'interrompida'", (execucao_id,))
+            if cur is not None and cur.rowcount == 1:
+                self.auditoria.registrar(usuario=autor.nome, acao=acao, resultado="ok", projeto_id=ex["projeto_id"],
+                                         ferramenta=ex["ferramenta"], escopo_hash=escopo.hash, configuracao=config,
+                                         detalhes=detalhes)
                 self._controles[execucao_id] = controle
                 controle.iniciar()
-        if cur.rowcount != 1:
-            erro = Conflito("execução já foi iniciada por outra chamada")
-            self._negar(quem, "execucao.iniciar", erro, projeto_id=ex["projeto_id"], escopo_hash=escopo.hash,
+        if cur is None:
+            erro = Conflito("o app está desligando: nada novo começa")
+            self._negar(autor.nome, acao, erro, projeto_id=ex["projeto_id"], escopo_hash=escopo.hash,
                         detalhes={"execucao_id": execucao_id})
             raise erro
-        trabalho = lambda: self._rodar(autor, ex, projeto, escopo, controle, int(max_redirecionamentos), config)
+        if cur.rowcount != 1:
+            erro = Conflito(f"execução já foi {'iniciada' if de_estado == 'aprovada' else 'continuada'} por outra chamada")
+            self._negar(autor.nome, acao, erro, projeto_id=ex["projeto_id"], escopo_hash=escopo.hash,
+                        detalhes={"execucao_id": execucao_id})
+            raise erro
+        trabalho = lambda: self._rodar(autor, ex, projeto, escopo, controle, mr, config, alvos, anterior)
         if em_segundo_plano:
             t = threading.Thread(target=trabalho, name=f"execucao-{execucao_id}", daemon=True)
             self._threads[execucao_id] = t
@@ -439,9 +528,12 @@ class Servico:
         return self.execucao(execucao_id)
 
     def _rodar(self, autor: Usuario, ex: dict, projeto: dict, escopo: Escopo, controle: ControleExecucao,
-               max_redirecionamentos: int, config: dict) -> None:
+               max_redirecionamentos: int, config: dict, alvos: list[str], anterior: dict) -> None:
         eid, pid = ex["id"], ex["projeto_id"]
         periodo = self._periodo(projeto)
+        feitos = list(anterior.get("alvos_feitos", []))
+        soma = {k: int(anterior.get(k, 0)) for k in ("bloqueios", "erros", "achados", "redirecionamentos")}
+        salvos: set[str] = set()
 
         def registrar(*, acao: str, resultado: str, detalhes: dict | None = None):
             self.auditoria.registrar(usuario=autor.nome, acao=acao, resultado=resultado, projeto_id=pid,
@@ -454,15 +546,33 @@ class Servico:
             if atual != escopo.hash:  # uma exclusão nova vale já, não só na próxima execução
                 raise ExecucaoParada(f"o escopo mudou durante a execução ({escopo.hash[:12]} -> {atual[:12]})")
 
+        def resumo_de(res, parada: str = "") -> dict:
+            return {"requisicoes": controle.total, "bloqueios": soma["bloqueios"] + len(res.bloqueios),
+                    "erros": soma["erros"] + len(res.erros), "achados": soma["achados"] + len(salvos),
+                    "redirecionamentos": soma["redirecionamentos"] + len(res.redirecionamentos), "parada": parada,
+                    "alvos_feitos": feitos, "n_alvos_feitos": len(feitos),
+                    "max_redirecionamentos": max_redirecionamentos}
+
+        def ao_terminar_alvo(alvo, novos, res):  # grava já: se o processo cair, o que terminou não se perde
+            self._gravar_achados(pid, eid, novos)
+            salvos.update(a.chave_dedup for a in novos)
+            feitos.append(alvo)
+            self.banco.executar("UPDATE execucoes SET resumo_json = ? WHERE id = ?",
+                                (json.dumps(redigir_obj(resumo_de(res)), ensure_ascii=False), eid))
+
         checagem = ChecagemPassiva(escopo, controle, self.resolvedor, registrar=registrar,
                                    antes_de_cada=antes_de_cada, fabrica=self.fabrica,
                                    max_redirecionamentos=max_redirecionamentos, so_loopback=self.so_loopback)
         try:
-            resultado = checagem.executar(json.loads(ex["alvos_json"]))
-            self._gravar_achados(pid, eid, resultado.achados)
+            resultado = checagem.executar(alvos, ao_terminar_alvo=ao_terminar_alvo)
+            resto = [a for a in resultado.achados if a.chave_dedup not in salvos]  # do alvo que parou no meio
+            self._gravar_achados(pid, eid, resto)
+            salvos.update(a.chave_dedup for a in resto)
             estado = "parada" if (resultado.parada or controle.estado == "parada") else "concluida"
+            if estado == "parada" and self._desligando:
+                estado = "interrompida"  # o app foi desligado: ao abrir de novo, pergunta se continua
             controle.concluir()
-            resumo = resultado.resumo()
+            resumo = resumo_de(resultado, resultado.parada)
             status_audit = "ok"
         except Exception as e:  # erro inesperado: a execução para e o erro vai (redigido) para a auditoria
             controle.parar(f"erro: {type(e).__name__}")
@@ -470,7 +580,9 @@ class Servico:
         resumo = redigir_obj(resumo)
         try:
             with self.banco.transacao():
-                self.banco.executar("UPDATE execucoes SET estado = ?, terminada_em = ?, resumo_json = ? WHERE id = ?",
+                # só sobre o estado desta execução viva ('parada' = o botão Parar, que grava antes de a thread sair)
+                self.banco.executar("UPDATE execucoes SET estado = ?, terminada_em = ?, resumo_json = ? WHERE id = ? "
+                                    "AND estado IN ('executando', 'pausada', 'parada')",
                                     (estado, self._agora_txt(), json.dumps(resumo, ensure_ascii=False), eid))
                 self.auditoria.registrar(usuario=autor.nome, acao="execucao.terminar", resultado=status_audit,
                                          projeto_id=pid, ferramenta=ex["ferramenta"], escopo_hash=escopo.hash,
@@ -487,6 +599,94 @@ class Servico:
         finally:  # a execução acabou: este processo não guarda mais o controle nem a thread
             self._controles.pop(eid, None)
             self._threads.pop(eid, None)
+
+    # ------------------------------------------------------------------ desligar, interrompidas
+    def recuperar_interrompidas(self) -> list[int]:
+        """Ao abrir o app: execução que ficou 'executando' ou 'pausada' é de um processo que caiu (ou foi encerrado
+        sem desligar). Vira 'interrompida', com registro. Só o app chama isto, depois de conferir que não há outro
+        app no ar com o mesmo banco: um comando avulso (auditoria, usuario) nunca mexe em execução alheia."""
+        ids = []
+        for linha in self.banco.todos("SELECT * FROM execucoes WHERE estado IN ('executando', 'pausada') ORDER BY id"):
+            if linha["id"] in self._controles:
+                continue  # roda neste processo
+            resumo = json.loads(linha["resumo_json"] or "{}")
+            resumo["parada"] = "o app fechou no meio da execução (sem desligar pelo botão)"
+            with self.banco.transacao():
+                cur = self.banco.executar("UPDATE execucoes SET estado = 'interrompida', terminada_em = ?, "
+                                          "resumo_json = ? WHERE id = ? AND estado IN ('executando', 'pausada')",
+                                          (self._agora_txt(), json.dumps(resumo, ensure_ascii=False), linha["id"]))
+                if cur.rowcount == 1:
+                    self.auditoria.registrar(usuario="sistema", acao="execucao.interrompida", resultado="ok",
+                                             projeto_id=linha["projeto_id"], ferramenta=linha["ferramenta"],
+                                             escopo_hash=linha["escopo_hash"],
+                                             detalhes={"execucao_id": linha["id"], "motivo": resumo["parada"]})
+                    ids.append(linha["id"])
+        return ids
+
+    def pendentes(self) -> dict:
+        """Execuções rodando e interrompidas, de todos os projetos (o aviso de desligar e a pergunta ao abrir)."""
+        saida = {"rodando": [], "interrompidas": []}
+        for l in self.banco.todos("SELECT e.*, p.nome AS projeto_nome FROM execucoes e JOIN projetos p ON "
+                                  "p.id = e.projeto_id WHERE e.estado IN ('executando', 'pausada', 'interrompida') "
+                                  "ORDER BY e.id"):
+            resumo = json.loads(l["resumo_json"] or "{}")
+            item = {"id": l["id"], "projeto_id": l["projeto_id"], "projeto_nome": l["projeto_nome"],
+                    "estado": l["estado"], "alvos_total": len(json.loads(l["alvos_json"])),
+                    "alvos_feitos": len(resumo.get("alvos_feitos", [])), "requisicoes": resumo.get("requisicoes", 0),
+                    "parada": resumo.get("parada", ""), "terminada_em": l["terminada_em"]}
+            saida["interrompidas" if l["estado"] == "interrompida" else "rodando"].append(item)
+        return saida
+
+    def desligar(self, autor: Usuario | None, espera: float = 15.0) -> list[int]:
+        """Para tudo o que roda neste processo: cada execução vira 'interrompida' (não 'parada'), e o app pergunta se
+        continua quando abrir de novo. Depois disto nada novo começa."""
+        quem = autor.nome if autor else "anonimo"
+        try:
+            exigir(autor, "execucao.controlar")
+        except Negado as e:
+            self._negar(quem, "app.desligar", e)
+            raise
+        with self.banco.transacao():  # a mesma trava de _disparar: nada começa entre ligar a flag e tirar a lista
+            self._desligando = True
+            ids = sorted(self._controles)
+            self.auditoria.registrar(usuario=autor.nome, acao="app.desligar", resultado="ok",
+                                     detalhes={"interrompendo": ids})
+        for eid in ids:
+            controle = self._controles.get(eid)
+            if controle:
+                controle.parar("o app foi desligado")
+        for eid in ids:
+            t = self._threads.get(eid)
+            if t:
+                t.join(espera)
+        return ids
+
+    def encerrar_interrompida(self, autor: Usuario | None, execucao_id: int) -> dict:
+        """Resposta "não continuar": a interrompida vira 'parada' de vez (os achados já gravados ficam)."""
+        quem = autor.nome if autor else "anonimo"
+        ex = self.execucao(execucao_id)
+        try:
+            exigir(autor, "execucao.controlar")
+            if ex["estado"] != "interrompida":
+                raise Conflito(f"só se encerra execução interrompida (estado: {ex['estado']})")
+        except Negado as e:
+            self._negar(quem, "execucao.encerrar", e, projeto_id=ex["projeto_id"], detalhes={"execucao_id": execucao_id})
+            raise
+        resumo = json.loads(ex["resumo_json"] or "{}")
+        resumo["parada"] = f"interrompida; {autor.nome} decidiu não continuar"
+        with self.banco.transacao():
+            cur = self.banco.executar("UPDATE execucoes SET estado = 'parada', resumo_json = ? WHERE id = ? AND "
+                                      "estado = 'interrompida'", (json.dumps(resumo, ensure_ascii=False), execucao_id))
+            if cur.rowcount == 1:
+                self.auditoria.registrar(usuario=autor.nome, acao="execucao.encerrar", resultado="ok",
+                                         projeto_id=ex["projeto_id"], ferramenta=ex["ferramenta"],
+                                         escopo_hash=ex["escopo_hash"], detalhes={"execucao_id": execucao_id})
+        if cur.rowcount != 1:
+            erro = Conflito("execução já foi decidida por outra chamada")
+            self._negar(quem, "execucao.encerrar", erro, projeto_id=ex["projeto_id"],
+                        detalhes={"execucao_id": execucao_id})
+            raise erro
+        return self.execucao(execucao_id)
 
     def _gravar_achados(self, projeto_id: int, execucao_id: int, achados) -> None:
         agora = self._agora_txt()

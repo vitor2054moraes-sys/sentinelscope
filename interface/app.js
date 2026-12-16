@@ -79,6 +79,7 @@
     sessionStorage.removeItem("sentinelscope.token");
     clearInterval(acompanhar);
     for (const d of $$("dialog[open]")) d.close();
+    $("#guia").hidden = true;
     mostrarEntrada(msg);
   }
   async function entrar(token) {
@@ -100,7 +101,7 @@
     mostrar();
     clearInterval(acompanhar);
     acompanhar = setInterval(acompanharExecucoes, 1500);
-    perguntarInterrompidas().catch(() => {});
+    perguntarInterrompidas().catch(() => {}).finally(guiaNoPrimeiroAcesso);
   }
   $("#form-entrar").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -169,7 +170,7 @@
       api("GET", "/api/ferramentas")]);
     E.saude = saude; E.projetos = projetos; E.ferramentas = ferramentas;
     if (!E.projetos.some((p) => p.id === E.pid)) E.pid = E.projetos.length ? E.projetos[E.projetos.length - 1].id : null;
-    faixaEstado(); seletorProjeto(); integracoes();
+    faixaEstado(); seletorProjeto(); integracoes(); perfisDeCodigo();
     await Promise.all([carregarProjeto(), usuarios()]);
   }
   async function carregarProjeto() {
@@ -386,7 +387,8 @@
       avisar("#msg-item", feitos.length ? `Incluídos: ${feitos.join(" e ")}.` : "O laboratório já estava no escopo.", true);
     } catch (e) { avisar("#msg-item", `Recusado: ${e.message}.`); }
   });
-  const conferir = (url) => api("POST", `/api/projetos/${E.pid}/verificar`, { url });
+  const ehUrl = (alvo) => /^https?:\/\//i.test(alvo);
+  const conferir = (alvo) => api("POST", `/api/projetos/${E.pid}/verificar`, ehUrl(alvo) ? { url: alvo } : { pasta: alvo });
   $("#form-conferir").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (!E.pid) { avisar("#msg-conferir", "Escolha ou crie um projeto primeiro."); return; }
@@ -425,11 +427,11 @@
     const saida = $("#w-conferencia");
     saida.replaceChildren();
     let bloqueados = 0;
-    for (const url of alvosDigitados()) {
-      const d = await conferir(url);
+    for (const alvo of alvosDigitados()) {
+      const d = await conferir(alvo);
       if (!d.permitido) bloqueados += 1;
       saida.append(el("li", { class: d.permitido ? "" : "bloqueado",
-        text: `${d.permitido ? "Permitido" : "Bloqueado"}: ${url} — ${d.motivo}` }));
+        text: `${d.permitido ? "Permitido" : "Bloqueado"}: ${alvo} — ${d.motivo}` }));
     }
     return bloqueados;
   }
@@ -441,6 +443,22 @@
     const base = E.saude.laboratorio.replace(/\/$/, "");
     $("#w-alvos").value = ["/", "/sobre", "/erro", "/antigo"].map((c) => base + c).join("\n");
   });
+  const perfilEscolhido = () => ($$('input[name="perfil"]').find((r) => r.checked) || {}).value || "checagem-passiva";
+  const nomeFerramenta = (id) => (E.ferramentas.find((f) => f.id === id) || { nome: id }).nome;
+  function perfisDeCodigo() {
+    for (const id of ["gitleaks", "trivy"]) {
+      const f = E.ferramentas.find((x) => x.id === id);
+      const ligada = Boolean(f && f.ligada);
+      const radio = $(`#w-perfil-${id}`);
+      radio.disabled = !ligada;
+      if (!ligada && radio.checked) $('input[name="perfil"][value="checagem-passiva"]').checked = true;
+      $(`#w-op-${id}`).classList.toggle("desligada", !ligada);
+      const estado = $(`#w-estado-${id}`);
+      estado.className = `estado ${ligada ? "ok" : "desligada"}`;
+      estado.textContent = ligada ? (f.versao ? `ligada, versão ${f.versao}` : "ligada") : "desligada";
+      estado.title = ligada ? "" : (f ? f.motivo_desligada : "");
+    }
+  }
   function limites() {
     return {
       taxa_por_segundo: Number($("#w-taxa").value), concorrencia: Number($("#w-conc").value),
@@ -451,9 +469,15 @@
   async function conferirPasso() {
     if (!E.pid) return "escolha ou crie um projeto primeiro";
     if (passo === 1) {
-      if (!alvosDigitados().length) return "escreva pelo menos uma URL";
+      if (!alvosDigitados().length) return "escreva pelo menos um alvo (URL ou pasta)";
       const bloqueados = await conferirAlvos();
       if (bloqueados) return `${bloqueados} alvo(s) fora do escopo: tire da lista ou ajuste o escopo`;
+    }
+    if (passo === 2) {
+      const f = perfilEscolhido();
+      const urls = alvosDigitados().filter(ehUrl).length, pastas = alvosDigitados().length - urls;
+      if (f === "checagem-passiva" && pastas) return "a checagem passiva só aceita URLs: volte e tire as pastas, ou escolha Gitleaks ou Trivy";
+      if (f !== "checagem-passiva" && urls) return `${nomeFerramenta(f)} só aceita pastas locais: volte e tire as URLs, ou escolha o perfil passivo`;
     }
     if (passo === 3) {
       const l = limites();
@@ -478,6 +502,7 @@
     try {
       const ex = await api("POST", `/api/projetos/${E.pid}/execucoes`, {
         alvos: alvosDigitados(), confirmacao: $("#w-frase").value, limites: limites(), modo: "passivo",
+        ferramenta: perfilEscolhido(),
       });
       passo = 1;
       atualizarPassos();
@@ -521,7 +546,8 @@
       if (x.estado === "interrompida" && tem("operador")) botao("Continuar", () => continuar(x.id, "#msg-execucoes"), "primario");
       if (x.estado === "interrompida" && podeControlar()) botao("Não continuar", () => encerrar(x.id, "#msg-execucoes"), "perigo");
       const cls = ["concluida", "aprovada"].includes(x.estado) ? "ok" : ["recusada", "parada", "erro"].includes(x.estado) ? "bloqueado" : "";
-      return el("tr", {}, el("td", { text: `#${x.id}` }), el("td", { class: "mono", text: hora(x.solicitada_em) }),
+      const qual = x.ferramenta && x.ferramenta !== "checagem-passiva" ? ` · ${nomeFerramenta(x.ferramenta)}` : "";
+      return el("tr", {}, el("td", { text: `#${x.id}${qual}` }), el("td", { class: "mono", text: hora(x.solicitada_em) }),
         el("td", { class: "mono lista-alvos", text: alvos.join("\n") }),
         el("td", {}, el("span", { class: `estado ${cls}`, text: ROT_ESTADO[x.estado] || x.estado })),
         el("td", { text: andamento }), el("td", {}, acoes));
@@ -588,6 +614,91 @@
     $("#d-interrompidas").showModal();
   }
   $("#d-interrompidas").addEventListener("close", () => sessionStorage.setItem("sentinelscope.perguntou", "1"));
+
+  // ------------------------------------------------------------------ guia de primeiro acesso
+  // Aparece sozinho só no primeiro acesso de cada usuário (o servidor guarda que já viu); "Guia rápido" reabre.
+  const GUIA = [
+    { titulo: "Bem-vindo ao SentinelScope", alvo: null, rota: "visao-geral",
+      texto: "Este guia mostra, em poucos passos, para que serve cada parte da tela. O SentinelScope é para avaliações de segurança autorizadas: só confere o que está no escopo de um projeto, e nada sai deste computador. Dá para pular agora e rever quando quiser no botão “Guia rápido”, no topo." },
+    { titulo: "Faixa de estado", alvo: "#faixa-estado", rota: "visao-geral",
+      texto: "Mostra o modo do app: passivo, com os testes ativos desligados e conexões só em 127.0.0.1 (este computador)." },
+    { titulo: "Menu", alvo: ".menu ul", rota: "visao-geral",
+      texto: "Leva às seções, na ordem do trabalho: definir o escopo, pedir a varredura, ver os achados e as evidências, e por fim o relatório." },
+    { titulo: "Projeto", alvo: "#projeto-atual", rota: "visao-geral",
+      texto: "Todo trabalho pertence a um projeto. Escolha aqui em qual você está: as outras telas mostram só os dados dele." },
+    { titulo: "Registrar a autorização", alvo: "#form-autorizacao", rota: "alvos",
+      texto: "O primeiro passo é criar o projeto com a autorização: responsável, documento, período e a frase de confirmação. Fora do período, nada roda. Criar projeto exige o papel admin ou aprovador." },
+    { titulo: "Escopo", alvo: "#form-item", rota: "alvos",
+      texto: "O escopo é a lista do que pode ser avaliado: domínio, IP, rede, URL, porta ou uma pasta local (para Gitleaks e Trivy). “Excluir” vence “Incluir”, e o que não está no escopo é bloqueado." },
+    { titulo: "Conferir um alvo", alvo: "#form-conferir", rota: "alvos",
+      texto: "Mostra, sem conectar em nada, se uma URL ou pasta está dentro do escopo e o motivo." },
+    { titulo: "Pedir uma varredura", alvo: "#assistente", rota: "varreduras",
+      texto: "O pedido tem 4 passos: alvos, perfil (passivo, Gitleaks ou Trivy), limites e a frase de confirmação. Ele não roda sozinho: vai para aprovação." },
+    { titulo: "Execuções", alvo: "#tabela-execucoes", rota: "varreduras",
+      texto: "Aqui ficam os pedidos. Quem tem o papel aprovador aprova ou recusa, com justificativa. O operador inicia, e quem controla pode pausar, retomar ou parar." },
+    { titulo: "Achados", alvo: ".filtros", rota: "achados",
+      texto: "O que a varredura encontrou, com severidade. Mudar o status (aceito, corrigido, falso positivo) pede justificativa. Leia as limitações de cada achado: pode ser falso positivo." },
+    { titulo: "Relatórios", alvo: "#s-relatorios .botoes", rota: "relatorios",
+      texto: "Exporta o projeto em JSON ou os achados em CSV. O arquivo é montado aqui mesmo; nada é enviado para fora." },
+    { titulo: "Integrações", alvo: "#grade-integracoes", rota: "integracoes",
+      texto: "Cada ferramenta, se está ligada e, se não estiver, o motivo." },
+    { titulo: "Auditoria", alvo: "#b-verificar-auditoria", rota: "auditoria",
+      texto: "Tudo o que acontece fica registrado, encadeado por hash. “Verificar a cadeia” mostra se alguém mexeu no registro." },
+    { titulo: "Desligar o app", alvo: "#b-desligar", rota: "visao-geral",
+      texto: "Fechar a janela não desliga o app. Este botão desliga de verdade: varredura em andamento é interrompida, e ao abrir de novo o app pergunta se você quer continuar." },
+    { titulo: "Pronto", alvo: "#b-guia", rota: "visao-geral",
+      texto: "Este botão abre o guia de novo quando quiser. Configurações tem os usuários e os papéis (admin, aprovador, operador, leitor)." },
+  ];
+  let guiaPasso = 0;
+  function guiaLimparDestaque() { for (const x of $$(".guia-alvo")) x.classList.remove("guia-alvo"); }
+  function guiaDesenhar() {
+    const p = GUIA[guiaPasso];
+    if (location.hash !== `#${p.rota}`) location.hash = p.rota;
+    guiaLimparDestaque();
+    $("#guia-contagem").textContent = `Passo ${guiaPasso + 1} de ${GUIA.length}`;
+    $("#guia-titulo").textContent = p.titulo;
+    $("#guia-texto").textContent = p.texto;
+    $("#guia-voltar").disabled = guiaPasso === 0;
+    $("#guia-proximo").textContent = guiaPasso === GUIA.length - 1 ? "Concluir" : "Próximo";
+    const deste = guiaPasso;
+    setTimeout(() => {  // depois da troca de seção (que volta ao topo e põe o foco no conteúdo)
+      if (deste !== guiaPasso || $("#guia").hidden) return;  // cliques rápidos: só o passo atual destaca
+      guiaLimparDestaque();
+      const alvo = p.alvo && $(p.alvo);
+      if (alvo && alvo.offsetParent !== null) {
+        alvo.classList.add("guia-alvo");
+        alvo.scrollIntoView({ block: "center", behavior: "auto" });
+      }
+      $("#guia").focus({ preventScroll: true });
+    }, 60);
+  }
+  function abrirGuia() {
+    guiaPasso = 0;
+    $("#guia").hidden = false;
+    guiaDesenhar();
+  }
+  async function fecharGuia() {
+    $("#guia").hidden = true;
+    guiaLimparDestaque();
+    if (E.eu && !E.eu.guia_visto) {
+      try { await api("POST", "/api/eu/guia", {}); E.eu.guia_visto = true; } catch (e) { /* aparece de novo no próximo acesso */ }
+    }
+  }
+  function guiaNoPrimeiroAcesso() {
+    if (!E.eu || E.eu.guia_visto) return;
+    const pergunta = $("#d-interrompidas");
+    if (pergunta.open) pergunta.addEventListener("close", abrirGuia, { once: true });
+    else abrirGuia();
+  }
+  $("#b-guia").addEventListener("click", abrirGuia);
+  $("#guia-voltar").addEventListener("click", () => { guiaPasso = Math.max(0, guiaPasso - 1); guiaDesenhar(); });
+  $("#guia-proximo").addEventListener("click", () => {
+    if (guiaPasso === GUIA.length - 1) { fecharGuia(); return; }
+    guiaPasso += 1;
+    guiaDesenhar();
+  });
+  $("#guia-pular").addEventListener("click", fecharGuia);
+  $("#guia").addEventListener("keydown", (ev) => { if (ev.key === "Escape") fecharGuia(); });
   $("#b-decidir-depois").addEventListener("click", () => $("#d-interrompidas").close());
 
   $("#b-desligar").addEventListener("click", async () => {
@@ -797,8 +908,8 @@
     $("#grade-integracoes").replaceChildren(...E.ferramentas.map((f) => el("div", { class: "painel" },
       el("div", { class: "cabecalho" }, el("h3", { text: f.nome }),
         el("span", { class: `estado ${f.ligada ? "ok" : "desligada"}`, text: f.ligada ? "Ligada" : "Desligada" })),
-      el("p", { class: "ajuda", text: `${f.finalidade} · risco ${f.risco}` }),
-      el("p", { text: f.motivo_desligada || "—" }))));
+      el("p", { class: "ajuda", text: `${f.finalidade} · risco ${f.risco}${f.tipo === "codigo" ? " · roda numa pasta local, sem rede" : ""}` }),
+      el("p", { text: f.motivo_desligada || (f.ligada && f.versao ? `Executável conferido pela impressão digital (sha256), versão ${f.versao}.` : "—") }))));
   }
   async function auditoria() {
     const q = $("#aud-projeto").checked && E.pid ? `?projeto=${E.pid}&limite=200` : "?limite=200";

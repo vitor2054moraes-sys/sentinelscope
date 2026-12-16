@@ -227,7 +227,7 @@ class TestRecusas(_Cenario):
 
 class TestMigracao(unittest.TestCase):
     def test_banco_antigo_ganha_o_estado_novo_sem_perder_nada(self):
-        antigo = modbanco.ESQUEMA.replace(", 'interrompida'", "")
+        antigo = modbanco.ESQUEMA.replace(", 'interrompida'", "").replace(", 'pasta'", "")  # antes dos dois CHECK
         self.assertNotEqual(antigo, modbanco.ESQUEMA)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             arq = Path(d) / "antigo.sqlite3"
@@ -258,6 +258,8 @@ class TestMigracao(unittest.TestCase):
             b = Banco(arq)
             sql = b.um("SELECT sql FROM sqlite_master WHERE name = 'execucoes'")["sql"]
             self.assertIn("'interrompida'", sql)
+            self.assertIn("'pasta'", b.um("SELECT sql FROM sqlite_master WHERE name = 'escopo_itens'")["sql"])
+            self.assertEqual(b.um("SELECT count(*) AS n FROM escopo_itens")["n"], 1, "o item antigo ficou")
             self.assertEqual(b.um("SELECT estado FROM execucoes WHERE id = 7")["estado"], "executando")
             self.assertEqual(b.um("SELECT count(*) AS n FROM achados WHERE execucao_id = 7")["n"], 1)
             self.assertEqual([r[2] for r in b.todos("PRAGMA foreign_key_check")], ["projetos"], "só o problema antigo")

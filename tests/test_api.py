@@ -136,6 +136,18 @@ class TestGuardas(Base):
             self.assertEqual(self.pedir("GET", caminho)[0], 404, caminho)
 
 
+class TestGuia(Base):
+    def test_guia_de_primeiro_acesso_por_usuario(self):
+        s, _, eu = self.pedir("GET", "/api/eu", quem="leitor")
+        self.assertEqual((s, eu["guia_visto"]), (200, False))
+        for _ in range(2):  # marcar de novo não falha nem duplica
+            s, _, r = self.pedir("POST", "/api/eu/guia", {}, quem="leitor")
+            self.assertEqual((s, r), (200, {"guia_visto": True}))
+        self.assertTrue(self.pedir("GET", "/api/eu", quem="leitor")[2]["guia_visto"])
+        self.assertFalse(self.pedir("GET", "/api/eu", quem="operador")[2]["guia_visto"], "é de cada usuário")
+        self.assertEqual(self.pedir("POST", "/api/eu/guia", {})[0], 401)
+
+
 class TestFluxoPelaApi(Base):
     def test_projeto_exige_confirmacao(self):
         dados = {"nome": "Pela API", "responsavel": "Equipe (fictícia)", "objetivo": "teste",
@@ -190,7 +202,12 @@ class TestFluxoPelaApi(Base):
             _, _, achados = self.pedir("GET", f"/api/projetos/{p['id']}/achados", quem="leitor")
             self.assertIn("erro-verboso", {a["regra_id"] for a in achados})
             _, _, ferramentas = self.pedir("GET", "/api/ferramentas", quem="leitor")
-            self.assertTrue(all(not f["ligada"] for f in ferramentas))
+            self.assertTrue(all(not f["ligada"] for f in ferramentas if f["tipo"] != "codigo"),
+                            "ferramenta de alvo web continua desligada")
+            from sentinelscope import codigo
+            for f in ferramentas:
+                if f["tipo"] == "codigo" and f["id"] in codigo.BINARIOS:
+                    self.assertEqual(f["ligada"], codigo.situacao(f["id"])["ligada"], f["id"])
             status, _, ativo = self.pedir("POST", f"/api/projetos/{p['id']}/execucoes",
                                           {"alvos": [lab.url("/")], "confirmacao": proj["frase_execucao"],
                                            "modo": "ativo"}, quem="operador")

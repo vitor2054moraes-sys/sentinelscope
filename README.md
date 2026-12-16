@@ -24,8 +24,9 @@ controlada, achados com evidência redigida, remediação e trilha de auditoria.
 | Trilha de auditoria só de acréscimo, encadeada por hash | pronto |
 | Redação de segredos em registros e evidências | pronto |
 | Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
+| Análise de código numa pasta local com Gitleaks e Trivy (sem rede) | pronto, se estiverem instalados (ver abaixo) |
 | App local: API, interface no navegador, primeiro acesso e usuários | pronto |
-| Ferramentas externas (ZAP, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
+| Outras ferramentas externas (ZAP, Semgrep, MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
 | Testes ativos | **desligados** |
 
 Nesta etapa o cliente HTTP só conecta em loopback (127.0.0.1/::1) e o resolvedor de nomes não faz DNS externo,
@@ -55,6 +56,10 @@ sair), e responde ao desafio do atalho com um HMAC dele. Outro programa na porta
 recebe a janela (nem o token): aparece um aviso. Um só app por pasta de dados (trava em `instancia.lock`): abrir
 outro, mesmo noutra porta, também só avisa. Opções: `--sem-laboratorio`, `--sem-navegador`, `--porta`,
 `--porta-laboratorio`.
+
+**Guia de primeiro acesso.** No primeiro acesso de cada usuário, um guia curto passa pelas telas e destaca cada
+botão: para que serve e o que acontece ao usar. Dá para pular, e o botão "Guia rápido", no topo, abre de novo. O
+servidor guarda só que o usuário já viu (tabela `guia_visto`); nada fica no disco do navegador.
 
 **Desligar e execuções interrompidas.** Fechar a janela não desliga o app. O botão "Desligar o app" (admin, aprovador
 ou operador) avisa antes quais execuções vão ser interrompidas; o que já terminou fica gravado, alvo a alvo. Se o app
@@ -100,10 +105,37 @@ Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /ap
 
 Os casos estão em `tests/test_escopo.py` e `tests/test_passivo_lab.py`.
 
+## Análise de código (Gitleaks e Trivy)
+
+Duas ferramentas de terceiros rodam numa **pasta local**, sem tocar rede nenhuma:
+
+- **Gitleaks 8.30.1:** segredos esquecidos no código.
+- **Trivy 0.76.1:** dependências com vulnerabilidade conhecida, configuração insegura (Dockerfile, IaC) e
+  segredos.
+
+Como usar:
+
+1. Em **Alvos e escopo**, inclua a pasta com o tipo *Pasta local (análise de código)*.
+2. Em **Varreduras**, ponha o caminho da pasta como alvo e escolha Gitleaks ou Trivy no passo 2.
+3. O pedido segue o mesmo fluxo da checagem passiva: aprovação, limites e auditoria.
+
+O app não baixa nem instala nada. As ferramentas precisam estar em `~/.ferramentas-seguranca` (ou na pasta da
+variável `SENTINELSCOPE_PASTA_FERRAMENTAS`), e o executável só roda se o sha256 for o fixado em
+`sentinelscope/codigo.py`. Sem isso, aparecem desligadas em **Integrações**, com o motivo.
+
+Defesas:
+
+- **Pasta:** só do escopo. Pasta de rede, raiz de disco, pasta pessoal inteira e pasta do sistema são recusadas.
+- **Rede:** o Trivy usa a base local, sem atualizar, sem telemetria, e com um proxy morto em 127.0.0.1.
+- **Segredo:** o valor sai mascarado.
+- **Configuração da pasta:** arquivos de configuração da própria pasta não mudam a regra e geram um aviso.
+
+Detalhes nas ameaças A22 a A26 de [docs/05](docs/05_seguranca_ameacas_testes.md).
+
 ## Estrutura
 
 ```
-sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, API, linha de comando)
+sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, análise de código, API, linha de comando)
 laboratorio/     app intencionalmente mal configurado, só para o loopback (ver laboratorio/README.md)
 interface/       interface no navegador (HTML, CSS e JS sem dependência), servida pela API
 tests/           testes com unittest (DNS simulado; servidores só em 127.0.0.1)
@@ -126,6 +158,7 @@ docs/            arquitetura, modelo de dados, matriz de ferramentas, plano de i
   planejada).
 - A lista de sufixos públicos embutida é pequena e incompleta.
 - HTTPS está implementado no cliente, mas só HTTP foi testado de ponta a ponta.
+- A base de vulnerabilidades do Trivy é a local e não se atualiza (atualizar é rede externa).
 
 ## Sobre os documentos
 

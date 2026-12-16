@@ -68,9 +68,35 @@ Regras extras:
 | A19 | Laboratório exposto na rede | subir com `0.0.0.0` | o laboratório recusa qualquer endereço que não seja loopback | `test_laboratorio` |
 | A20 | Injeção de comando no adaptador | alvo `x; rm -rf` virando argumento | adaptadores desligados; quando existirem, argumentos em lista e alvo só da decisão de escopo | `test_adaptadores` (todos desligados e recusam executar) |
 | A21 | Ferramenta comprometida (cadeia de suprimentos) | imagem trocada | versão e digest fixos, 2+ semanas, container sem privilégio e sem saída | plano de implantação (fase Docker) |
+| A22 | Executável de análise trocado | outro `gitleaks.exe` ou `trivy.exe` posto no lugar do instalado | caminho conhecido e sha256 fixado no código, por sistema; conferido no pedido, antes de iniciar e de novo antes de cada pasta; na rodada, o hash é lido pelo handle que trava o arquivo contra escrita, troca e renomeação até o processo começar (Windows); diferente, não roda e vira `ferramenta.erro` | `test_codigo` (`TestBinarioFixado`, `test_executavel_travado_contra_troca`, `test_hash_e_do_que_ficou_travado`, `test_ferramenta_sumiu_depois_do_pedido`) |
+| A23 | Pasta fora do escopo ou na rede | caminho relativo, `..`, pasta de rede (`\\servidor`, `//`, `/\servidor`, `\/servidor`, `\\?\UNC`, `\\.\`, unidade mapeada ou `subst` para a rede), atalho simbólico ou junção que aponta para fora ou para a rede, raiz do disco, pasta pessoal inteira, pasta do sistema, arquivo só na nuvem (OneDrive) | `Escopo.verificar_pasta`: primeiro só o texto (fora do escopo nada é aberto e o motivo é um só, para quem só lê não descobrir o que existe); no Windows só letra de unidade + raiz, unidade conferida na tabela do Windows; o caminho é percorrido com `lstat`/`readlink` sem seguir ligações, e ligação para a rede para ANTES do `resolve()` (que já abriria SMB); depois, caminho absoluto resolvido; inclusão larga demais recusada; exclusão vence e uma pasta que contém uma excluída é barrada; URL não vale como pasta nem pasta como URL a pasta com arquivo só na nuvem é recusada antes de rodar (atributos da listagem, sem abrir) | `test_escopo` (`TestPasta`: `test_rede_disfarcada_cai_antes_de_tocar_o_disco`, `test_ligacao_para_rede_bloqueia_sem_seguir`, `test_fora_do_escopo_nao_toca_o_disco`), `test_codigo` (`TestPastaSoLocal`, `test_pasta_fora_e_url_recusadas_no_pedido`) |
+| A24 | Ferramenta de análise falando com a rede | atualização da base, consulta de versão, telemetria | Trivy com a base local e as opções de não atualizar, não consultar e não mandar telemetria; ambiente mínimo com um proxy morto em 127.0.0.1 (qualquer HTTP falha na hora); o Gitleaks não usa rede | `test_codigo` (`test_argumentos_sem_rede_e_sem_shell`, `test_trivy_nao_tenta_rede`, que sobe um proxy falso e falha se a ferramenta tentar) |
+| A25 | Segredo achado indo parar no relatório | o valor do token aparece no achado, na evidência ou na auditoria | Gitleaks com `--redact` e sem guardar o `Match` (com regra própria ele traria o segredo inteiro); do Trivy, o trecho de código nunca é guardado, só a linha já mascarada; tudo passa pela redação do app; caminho fora da pasta vira só o nome do arquivo | `test_codigo` (`test_gitleaks_acha_e_nao_vaza`, `test_gitleaks_nao_guarda_o_trecho`, `test_caminho_de_fora_vira_so_o_nome`) |
+| A26 | A pasta analisada mudando a regra da ferramenta | `.gitleaks.toml`, `.gitleaksignore`, comentário `gitleaks:allow`, `.trivyignore` ou `trivy.yaml` da própria pasta escondendo achados; saída gigante; ferramenta órfã | Gitleaks com `--config` (regra padrão, na pasta de trabalho do app), `--gitleaks-ignore-path` na pasta de trabalho e `--ignore-gitleaks-allow`; Trivy com `--ignorefile` vazio na pasta de trabalho; o `.gitleaksignore` da raiz, que o Gitleaks sempre lê, vira achado **média** com a conta de linhas; os outros viram aviso informativo de que NÃO foram aplicados; tamanho da saída conferido durante a rodada; no Windows, Job Object que mata a ferramenta se o app morrer; ambiente mínimo; argumentos em lista, sem shell | `test_codigo` (`test_regra_da_pasta_nao_esconde_achado`, `test_trivy_ignora_o_trivyignore_da_pasta`, `test_configuracao_da_pasta_avisa`, `test_saida_grande_para_durante`, `test_filho_morre_quando_o_trabalho_fecha`, `test_ambiente_minimo`) |
 
 ## Limites conhecidos desta etapa
 
+- **Análise de código (Gitleaks e Trivy):**
+  - **Troca entre conferir e rodar:** no Windows o executável fica travado contra escrita do hash até o processo
+    começar. Fora do Windows não há essa trava: quem escreve na pasta de ferramentas poderia trocar o arquivo no
+    intervalo. A troca entre a decisão do escopo e a leitura da pasta (uma ligação trocada nesse meio) também não
+    é fechada: a pasta é conferida de novo logo antes de cada rodada.
+  - **`.gitleaksignore` da raiz:** o Gitleaks sempre o aplica e não há opção para desligar; o app não escreve na
+    pasta analisada. Por isso vira achado média: para ver tudo, analise uma cópia sem o arquivo.
+  - **Comentário `trivy:ignore`:** o Trivy honra esse comentário dentro dos arquivos (de configuração, como
+    Dockerfile e IaC). O app não procura por ele.
+  - **Job Object:** a ferramenta é posta no trabalho logo depois de começar; um processo filho criado nesse
+    instante (as duas não criam) escaparia. Fora do Windows, se o app morrer, a ferramenta segue até o tempo dela.
+  - **Base do Trivy parada:** a base de vulnerabilidades é a local, de quando foi instalada, e não se atualiza
+    (atualizar é rede externa). Vulnerabilidade publicada depois disso não aparece. A data da base vai em cada
+    achado.
+  - **Sem contenção do sistema:** a ferramenta roda como o usuário, sem container. O que limita é o ambiente
+    mínimo, a pasta de trabalho própria, o tempo-limite e o proxy morto. Um executável que ignorasse o proxy e
+    abrisse conexão direta não seria barrado pelo app: a defesa é o sha256 fixado.
+  - **Atalhos dentro da pasta:** a pasta do escopo é conferida, mas se a ferramenta segue atalhos simbólicos que
+    estão dentro dela não foi verificado nesta etapa.
+  - **Semgrep, MobSF e ZAP:** fichas desligadas, com o motivo em Integrações (não instalados; instalar pede o ok
+    do adm).
 - **Parada imediata:** nenhuma requisição nova começa depois de `parar`; uma requisição já em andamento termina pelo
   tempo-limite (padrão 5 s, teto 15 s), porque a biblioteca padrão não interrompe um socket no meio de uma leitura.
 - **Cadeia de hash:** detecta edição, mas quem tem o arquivo do banco pode reescrever a cadeia inteira. Defesa

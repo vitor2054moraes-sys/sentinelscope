@@ -126,6 +126,16 @@ label { display: block; font-size: 13px; color: var(--texto-2); margin-bottom: 4
 input, select, textarea { width: 100%; font: inherit; font-size: 14px; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda); border-radius: 6px; padding: 7px 10px; }
 textarea { min-height: 70px; resize: vertical; }
 input[type="checkbox"], input[type="radio"] { width: auto; margin-right: 6px; }
+/* guia de primeiro acesso: cartão fixo no canto, sem cobrir a tela; o destaque é só um contorno */
+.guia { position: fixed; right: 20px; bottom: 20px; z-index: 50; width: min(380px, calc(100vw - 40px));
+  background: var(--superficie-2); color: var(--texto); border: 1px solid var(--borda);
+  border-radius: var(--raio); padding: 16px 18px; box-shadow: 0 8px 28px rgba(0, 0, 0, .45); }
+.guia h2 { margin: 2px 0 8px; font-size: 17px; }
+.guia p { margin: 0 0 12px; line-height: 1.45; }
+.guia .guia-contagem { margin: 0; font-size: 12px; color: var(--texto-2); }
+.guia:focus { outline: 2px solid var(--foco); outline-offset: 2px; }
+.guia-alvo { outline: 3px solid var(--foco) !important; outline-offset: 4px; border-radius: 6px; }
+@media (max-width: 640px) { .guia { right: 10px; left: 10px; bottom: 10px; width: auto; } }
 .opcao { display: flex; align-items: flex-start; gap: 4px; color: var(--texto); font-size: 14px; margin: 6px 0; }
 .opcao.desligada { color: var(--texto-2); }
 fieldset { border: 1px solid var(--borda); border-radius: var(--raio); padding: 12px 14px; margin: 0 0 12px; }

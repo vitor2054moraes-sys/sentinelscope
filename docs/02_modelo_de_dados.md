@@ -39,6 +39,15 @@ auditoria: sequência única, cada linha aponta para o hash da anterior
 
 O que cada papel pode fazer está em `docs/05_seguranca_ameacas_testes.md` (seção "Papéis").
 
+### guia_visto [E1]
+| Coluna | Tipo | Regra |
+|---|---|---|
+| usuario_id | inteiro → usuarios, chave | |
+| visto_em | texto (UTC) | quando o usuário concluiu ou pulou o guia de primeiro acesso |
+
+Só preferência da interface: não dá nem tira permissão. Banco antigo ganha a tabela ao abrir (vazia: o guia aparece
+uma vez para cada usuário).
+
 ### projetos [E1]
 | Coluna | Tipo | Regra |
 |---|---|---|
@@ -59,14 +68,17 @@ O que cada papel pode fazer está em `docs/05_seguranca_ameacas_testes.md` (seç
 | id | inteiro, chave | |
 | projeto_id | inteiro → projetos | |
 | efeito | texto | `incluir` ou `excluir` (exclusão sempre vence) |
-| tipo | texto | `dominio`, `curinga`, `ip`, `rede`, `url`, `porta` |
-| valor | texto | forma **normalizada** (minúsculas, IDNA/punycode, IP canônico, URL sem `..`) |
+| tipo | texto | `dominio`, `curinga`, `ip`, `rede`, `url`, `porta`, `pasta` |
+| valor | texto | forma **normalizada** (minúsculas, IDNA/punycode, IP canônico, URL sem `..`; pasta: caminho absoluto resolvido, sem atalho) |
 | observacao | texto | |
 | criado_por, criado_em | | |
 | | | único: (projeto_id, efeito, tipo, valor) |
 
 O **hash do escopo** (SHA-256 do JSON canônico dos itens ordenados) vai em cada execução e em cada evento de
 auditoria: dá para provar com qual escopo cada execução rodou.
+
+O tipo `pasta` (análise de código com Gitleaks e Trivy) entrou depois. Um banco antigo é migrado ao abrir: a
+tabela é refeita com a regra nova e as linhas são copiadas, com a conferência das chaves estrangeiras no fim.
 
 ### ativos [planejado]
 id, projeto_id, tipo, valor normalizado, origem (ferramenta e execução que achou), estado (`proposto`, `aprovado`,

@@ -78,6 +78,7 @@
     <div class="barra-topo">
       <div class="seletor-projeto"><label for="projeto-atual">Projeto</label><select id="projeto-atual"></select></div>
       <div class="quem"><span id="quem-nome"></span> <span class="ajuda" id="quem-papeis"></span>
+        <button type="button" id="b-guia">Guia rápido</button>
         <button type="button" id="b-sair">Sair</button>
         <button type="button" class="perigo" id="b-desligar" aria-describedby="nota-desligar">Desligar o app</button></div>
     </div>
@@ -139,17 +140,17 @@
           <h2>Adicionar item ao escopo</h2>
           <div class="campos">
             <div><label for="i-efeito">Efeito</label><select id="i-efeito"><option value="incluir">Incluir</option><option value="excluir">Excluir (vence a inclusão)</option></select></div>
-            <div><label for="i-tipo">Tipo</label><select id="i-tipo"><option value="dominio">Domínio</option><option value="curinga">Curinga (*.dominio)</option><option value="ip">IP</option><option value="rede">Rede (CIDR)</option><option value="url">URL (prefixo)</option><option value="porta">Porta ou faixa</option></select></div>
+            <div><label for="i-tipo">Tipo</label><select id="i-tipo"><option value="dominio">Domínio</option><option value="curinga">Curinga (*.dominio)</option><option value="ip">IP</option><option value="rede">Rede (CIDR)</option><option value="url">URL (prefixo)</option><option value="porta">Porta ou faixa</option><option value="pasta">Pasta local (análise de código)</option></select></div>
           </div>
           <div><label for="i-valor">Valor</label><input id="i-valor" autocomplete="off" placeholder="ex.: 127.0.0.1"></div>
           <div><label for="i-obs">Observação (opcional)</label><input id="i-obs" autocomplete="off"></div>
           <div class="botoes"><button type="submit">Adicionar</button><button type="button" id="b-escopo-lab" hidden>Incluir o laboratório local</button></div>
           <p class="mensagem" id="msg-item" role="status"></p>
-          <div class="aviso">Quem confere é o validador do servidor (<code>sentinelscope/escopo.py</code>). Nesta etapa o cliente só conecta em 127.0.0.1.</div>
+          <div class="aviso">Quem confere é o validador do servidor (<code>sentinelscope/escopo.py</code>). Nesta etapa o cliente só conecta em 127.0.0.1. Pasta local: caminho absoluto, sem pasta de rede, sem raiz de disco, pasta pessoal inteira ou pasta do sistema.</div>
         </form>
         <form class="painel" id="form-conferir" novalidate>
           <h2>Conferir um alvo no escopo</h2>
-          <div><label for="c-url">URL</label><input id="c-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8771/"></div>
+          <div><label for="c-url">URL ou pasta local</label><input id="c-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8771/" aria-describedby="c-url-ajuda"><p class="ajuda" id="c-url-ajuda">Começa com http:// ou https://: é conferida como URL. Qualquer outra coisa é conferida como pasta.</p></div>
           <button type="submit">Conferir (sem conectar)</button>
           <p class="mensagem" id="msg-conferir" role="status"></p>
         </form>
@@ -177,22 +178,25 @@
 
     <!-- 4. Varreduras -->
     <section id="s-varreduras" data-rota="varreduras" aria-labelledby="t-varr" hidden>
-      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Pedir uma execução, aprovar, iniciar e acompanhar. Só o perfil passivo está ligado nesta etapa.</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Pedir uma execução, aprovar, iniciar e acompanhar. Ligados nesta etapa: a checagem passiva (URLs) e a análise de código com Gitleaks e Trivy (pastas locais, sem rede).</p></div></div>
       <div class="painel">
         <ol class="passos" id="passos" aria-label="Etapas do pedido">
           <li>1. Alvos</li><li>2. Perfil</li><li>3. Limites</li><li>4. Confirmação</li>
         </ol>
         <form id="assistente" novalidate>
           <div class="passo" data-passo="1">
-            <fieldset><legend>Alvos (uma URL por linha; todas passam pelo escopo)</legend>
-              <label for="w-alvos">URLs</label><textarea id="w-alvos" spellcheck="false" placeholder="http://127.0.0.1:8771/"></textarea>
+            <fieldset><legend>Alvos (um por linha; todos passam pelo escopo)</legend>
+              <label for="w-alvos">URLs para a checagem passiva, ou pastas locais para Gitleaks/Trivy</label><textarea id="w-alvos" spellcheck="false" placeholder="http://127.0.0.1:8771/"></textarea>
               <div class="botoes"><button type="button" id="w-conferir">Conferir no escopo</button><button type="button" id="w-lab" hidden>Páginas do laboratório</button></div>
               <ul class="eventos" id="w-conferencia" aria-live="polite"></ul></fieldset>
           </div>
           <div class="passo" data-passo="2" hidden>
             <fieldset><legend>Perfil de avaliação</legend>
-              <label class="opcao"><input type="radio" name="perfil" value="passivo" checked> Passivo — um GET por URL; cabeçalhos, cookies, banner, erro verboso</label>
+              <label class="opcao"><input type="radio" name="perfil" value="checagem-passiva" checked> Passivo — um GET por URL; cabeçalhos, cookies, banner, erro verboso</label>
+              <label class="opcao" id="w-op-gitleaks"><input type="radio" name="perfil" value="gitleaks" id="w-perfil-gitleaks"> Gitleaks — segredos esquecidos no código de uma pasta (o valor sai mascarado) <span class="estado" id="w-estado-gitleaks"></span></label>
+              <label class="opcao" id="w-op-trivy"><input type="radio" name="perfil" value="trivy" id="w-perfil-trivy"> Trivy — dependências com vulnerabilidade conhecida, configuração insegura e segredos numa pasta, com a base local e sem rede <span class="estado" id="w-estado-trivy"></span></label>
               <label class="opcao desligada"><input type="radio" name="perfil" value="ativo" disabled> Ativo (ZAP ativo, templates intrusivos, ffuf, portas) — <span class="estado desligada">desligado</span> até os testes de escopo e limites e o ok do adm</label>
+              <p class="ajuda" id="w-perfil-ajuda">Gitleaks e Trivy só aceitam pastas no escopo (tipo Pasta local); a checagem passiva só aceita URLs. Cada pasta conta como uma requisição no orçamento.</p>
             </fieldset>
           </div>
           <div class="passo" data-passo="3" hidden>
@@ -306,6 +310,13 @@
 </div>
 
 <!-- Desligar: avisa o que vai ser interrompido -->
+<div class="guia" id="guia" role="dialog" aria-modal="false" aria-labelledby="guia-titulo" aria-describedby="guia-texto" tabindex="-1" hidden>
+  <p class="guia-contagem" id="guia-contagem"></p>
+  <h2 id="guia-titulo"></h2>
+  <p id="guia-texto"></p>
+  <div class="botoes"><button type="button" id="guia-voltar">Voltar</button><button type="button" class="primario" id="guia-proximo">Próximo</button><button type="button" id="guia-pular">Pular o guia</button></div>
+</div>
+
 <dialog id="d-desligar" aria-labelledby="t-d-desligar">
   <h2 id="t-d-desligar">Desligar o app</h2>
   <p id="d-desligar-texto"></p>

@@ -10,7 +10,8 @@ from sentinelscope.adaptadores import CATALOGO, FerramentaDesligada
 class TestAdaptadores(unittest.TestCase):
     def test_catalogo_cobre_o_pedido(self):
         ids = {f.id for f in CATALOGO}
-        self.assertEqual(ids, {"subfinder", "httpx", "katana", "nuclei", "zap", "ffuf", "testssl", "naabu", "nmap"})
+        self.assertEqual(ids, {"subfinder", "httpx", "katana", "nuclei", "zap", "ffuf", "testssl", "naabu", "nmap",
+                               "semgrep", "mobsf"})  # Gitleaks e Trivy, ligadas, ficam em codigo.BINARIOS
 
     def test_todas_desligadas_com_motivo(self):
         for f in CATALOGO:

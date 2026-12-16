@@ -14,7 +14,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import adaptadores
+from . import adaptadores, codigo
 from .auditoria import Auditoria
 from .banco import Banco
 from .erros import Negado
@@ -127,6 +127,16 @@ class Servico:
             return None
         linha = self.banco.um("SELECT * FROM usuarios WHERE token_hash = ? AND ativo = 1", (hash_token(token),))
         return self._usuario(linha) if linha else None
+
+    def guia_visto(self, autor: Usuario) -> bool:
+        return self.banco.um("SELECT 1 FROM guia_visto WHERE usuario_id = ?", (autor.id,)) is not None
+
+    def marcar_guia_visto(self, autor: Usuario | None) -> dict:
+        """O guia de primeiro acesso não aparece mais sozinho para este usuário (o botão "Guia rápido" continua)."""
+        exigir(autor, "ler")
+        self.banco.executar("INSERT OR IGNORE INTO guia_visto (usuario_id, visto_em) VALUES (?, ?)",
+                            (autor.id, self._agora_txt()))
+        return {"guia_visto": True}
 
     def tem_usuarios(self) -> bool:
         return self.banco.um("SELECT 1 FROM usuarios LIMIT 1") is not None
@@ -289,10 +299,10 @@ class Servico:
         linhas = self.banco.todos("SELECT efeito, tipo, valor FROM escopo_itens WHERE projeto_id = ?", (projeto_id,))
         return Escopo(ItemEscopo(l["efeito"], l["tipo"], l["valor"]) for l in linhas)
 
-    def verificar_alvo(self, usuario: Usuario | None, projeto_id: int, alvo: str) -> Decisao:
+    def verificar_alvo(self, usuario: Usuario | None, projeto_id: int, alvo: str, tipo: str = "url") -> Decisao:
         exigir(usuario, "ler")
         escopo = self.escopo(projeto_id)
-        decisao = escopo.verificar_url(alvo, self.resolvedor)
+        decisao = escopo.verificar_pasta(alvo) if tipo == "pasta" else escopo.verificar_url(alvo, self.resolvedor)
         self.auditoria.registrar(usuario=usuario.nome, acao="escopo.verificar", projeto_id=projeto_id,
                                  resultado="ok" if decisao.permitido else "bloqueado", escopo_hash=escopo.hash,
                                  detalhes={"alvo": redigir_url(str(alvo))[:300], "motivo": decisao.motivo})
@@ -309,19 +319,24 @@ class Servico:
             exigir(autor, "execucao.solicitar")
             if modo != "passivo":
                 raise Negado("testes ativos estão desligados nesta etapa (só com o ok do adm, depois do portão)")
-            if ferramenta != FERRAMENTA:
+            de_codigo = ferramenta in codigo.FERRAMENTAS_CODIGO
+            if de_codigo:
+                codigo.conferir(ferramenta, usar_cache=True)  # FerramentaIndisponivel: não instalada ou trocada
+            elif ferramenta != FERRAMENTA:
                 adaptadores.obter(ferramenta).executar()  # levanta FerramentaDesligada com o motivo
             self._exigir_projeto_vigente(projeto)
             frase = conferir_frase(confirmacao, frase_execucao(projeto["nome"]))
             lim = Limites.de_dict(limites)
             if not isinstance(alvos, list) or not alvos or len(alvos) > MAX_ALVOS or \
                     not all(isinstance(a, str) for a in alvos):
-                raise DadosInvalidos(f"alvos: lista de 1 a {MAX_ALVOS} URLs")
-            bloqueados = []
+                raise DadosInvalidos(f"alvos: lista de 1 a {MAX_ALVOS} {'pastas' if de_codigo else 'URLs'}")
+            bloqueados, normalizados = [], []
             for a in alvos:
-                d = escopo.verificar_url(a, self.resolvedor)
+                # análise de código só em pasta local; checagem passiva só em URL (uma não serve de atalho para a outra)
+                d = escopo.verificar_pasta(a) if de_codigo else escopo.verificar_url(a, self.resolvedor)
                 if not d.permitido:
                     bloqueados.append({"alvo": redigir_url(a)[:300], "motivo": d.motivo})
+                normalizados.append(d.alvo if de_codigo else a)
             if bloqueados:
                 raise Negado(f"{len(bloqueados)} alvo(s) fora do escopo: "
                              + "; ".join(f"{b['alvo']} ({b['motivo']})" for b in bloqueados))
@@ -332,12 +347,12 @@ class Servico:
         cur = self.banco.executar(
             "INSERT INTO execucoes (projeto_id, ferramenta, modo, alvos_json, limites_json, escopo_hash, solicitada_por,"
             " solicitada_em, frase_confirmacao, estado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'aguardando_aprovacao')",
-            (projeto_id, ferramenta, modo, json.dumps(alvos, ensure_ascii=False), json.dumps(lim.como_dict()),
+            (projeto_id, ferramenta, modo, json.dumps(normalizados, ensure_ascii=False), json.dumps(lim.como_dict()),
              escopo.hash, autor.id, self._agora_txt(), frase))
         eid = cur.lastrowid
         self.auditoria.registrar(usuario=autor.nome, acao="execucao.solicitar", resultado="ok", projeto_id=projeto_id,
                                  ferramenta=ferramenta, escopo_hash=escopo.hash, configuracao=lim.como_dict(),
-                                 detalhes={"execucao_id": eid, "alvos": [redigir_url(a) for a in alvos],
+                                 detalhes={"execucao_id": eid, "alvos": [redigir_url(a) for a in normalizados],
                                            "modo": modo})
         return self.execucao(eid)
 
@@ -402,8 +417,10 @@ class Servico:
         aprov = self.banco.um("SELECT 1 FROM aprovacoes WHERE execucao_id = ? AND decisao = 'aprovada'", (ex["id"],))
         if not aprov:
             raise Negado("execução sem registro de aprovação")
-        if ex["modo"] != "passivo" or ex["ferramenta"] != FERRAMENTA:
-            raise Negado("só a checagem passiva está ligada nesta etapa")
+        if ex["modo"] != "passivo" or ex["ferramenta"] not in {FERRAMENTA} | codigo.FERRAMENTAS_CODIGO:
+            raise Negado("só a checagem passiva e a análise de código (Gitleaks, Trivy) estão ligadas nesta etapa")
+        if ex["ferramenta"] in codigo.FERRAMENTAS_CODIGO:
+            codigo.conferir(ex["ferramenta"], usar_cache=True)  # sumiu ou foi trocada depois do pedido: não começa
         self._exigir_projeto_vigente(projeto)
         if escopo.hash != ex["escopo_hash"]:
             raise Negado("o escopo mudou depois da aprovação: peça nova execução e nova aprovação")
@@ -560,9 +577,13 @@ class Servico:
             self.banco.executar("UPDATE execucoes SET resumo_json = ? WHERE id = ?",
                                 (json.dumps(redigir_obj(resumo_de(res)), ensure_ascii=False), eid))
 
-        checagem = ChecagemPassiva(escopo, controle, self.resolvedor, registrar=registrar,
-                                   antes_de_cada=antes_de_cada, fabrica=self.fabrica,
-                                   max_redirecionamentos=max_redirecionamentos, so_loopback=self.so_loopback)
+        if ex["ferramenta"] in codigo.FERRAMENTAS_CODIGO:  # o executável é conferido de novo antes de cada pasta
+            checagem = codigo.AnaliseCodigo(ex["ferramenta"], escopo, controle, registrar=registrar,
+                                            antes_de_cada=antes_de_cada)
+        else:
+            checagem = ChecagemPassiva(escopo, controle, self.resolvedor, registrar=registrar,
+                                       antes_de_cada=antes_de_cada, fabrica=self.fabrica,
+                                       max_redirecionamentos=max_redirecionamentos, so_loopback=self.so_loopback)
         try:
             resultado = checagem.executar(alvos, ao_terminar_alvo=ao_terminar_alvo)
             resto = [a for a in resultado.achados if a.chave_dedup not in salvos]  # do alvo que parou no meio

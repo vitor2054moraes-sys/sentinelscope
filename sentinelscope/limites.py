@@ -135,6 +135,12 @@ class ControleExecucao:
                 self._estado = "concluida"
                 self._cond.notify_all()
 
+    def restante_s(self) -> float:
+        """Quanto falta da duração máxima (o tempo-limite de uma ferramenta que roda de uma vez só)."""
+        if self._inicio is None:
+            return self.limites.duracao_s
+        return max(0.0, self.limites.duracao_s - (self._relogio() - self._inicio))
+
     # ---- a porta de cada requisição
     def _parar_por_limite(self, motivo: str) -> None:
         self._estado = "parada"

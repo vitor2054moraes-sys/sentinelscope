@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import SO_LOOPBACK, __version__
+from . import codigo
 from .adaptadores import CATALOGO
 from .erros import Negado
 from .escopo import ErroEscopo
@@ -95,6 +96,7 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/saude", "saude"),
     ("POST", r"/api/primeiro-acesso", "primeiro_acesso"),
     ("GET", r"/api/eu", "eu"),
+    ("POST", r"/api/eu/guia", "marcar_guia"),
     ("GET", r"/api/usuarios", "listar_usuarios"),
     ("POST", r"/api/usuarios", "criar_usuario"),
     ("POST", r"/api/usuarios/([A-Za-z0-9._-]{2,64})/desativar", "desativar_usuario"),
@@ -316,7 +318,10 @@ class _Manipulador(BaseHTTPRequestHandler):
             self.server.arquivo_primeiro_acesso.unlink(missing_ok=True)
 
     def r_eu(self, u, c, q):
-        return 200, {"nome": u.nome, "papeis": sorted(u.papeis)}
+        return 200, {"nome": u.nome, "papeis": sorted(u.papeis), "guia_visto": self.s.guia_visto(u)}
+
+    def r_marcar_guia(self, u, c, q):
+        return 200, self.s.marcar_guia_visto(u)
 
     def r_listar_usuarios(self, u, c, q):
         return 200, self.s.listar_usuarios(u)
@@ -332,8 +337,11 @@ class _Manipulador(BaseHTTPRequestHandler):
         return 200, self.s.desativar_usuario(u, nome)
 
     def r_ferramentas(self, u, c, q):
-        return 200, [{"id": f.id, "nome": f.nome, "finalidade": f.finalidade, "risco": f.risco, "ligada": f.ligada,
-                      "motivo_desligada": f.motivo_desligada} for f in CATALOGO]
+        de_codigo = [{"id": b.id, "nome": f"{b.nome} {b.versao}", "finalidade": b.finalidade, "risco": b.risco,
+                      "tipo": "codigo", **codigo.situacao(b.id)} for b in codigo.BINARIOS.values()]
+        return 200, de_codigo + [{"id": f.id, "nome": f.nome, "finalidade": f.finalidade, "risco": f.risco,
+                                  "tipo": f.tipo, "ligada": f.ligada, "motivo_desligada": f.motivo_desligada}
+                                 for f in CATALOGO]
 
     def r_listar_projetos(self, u, c, q):
         return 200, self.s.listar_projetos()
@@ -357,6 +365,8 @@ class _Manipulador(BaseHTTPRequestHandler):
         return 201, {"efeito": item.efeito, "tipo": item.tipo, "valor": item.valor}
 
     def r_verificar_alvo(self, u, c, q, pid):
+        if c.get("pasta") is not None:
+            return 200, self.s.verificar_alvo(u, int(pid), c.get("pasta"), tipo="pasta").como_dict()
         return 200, self.s.verificar_alvo(u, int(pid), c.get("url")).como_dict()
 
     def r_solicitar(self, u, c, q, pid):

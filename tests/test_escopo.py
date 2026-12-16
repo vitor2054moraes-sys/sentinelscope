@@ -1,5 +1,6 @@
 """Prova que alvo fora do escopo é SEMPRE bloqueado. Nenhum teste aqui faz rede: o DNS é simulado."""
 import unittest
+from pathlib import Path
 
 from apoio import AT, FabricaFalsa, ResolvedorSimulado
 
@@ -499,6 +500,211 @@ class TestPrazoTotal(unittest.TestCase):
                 return self.partes.pop(0)[:n]
         self.assertEqual(_ler_corpo(Normal(), 100, time.monotonic() + 5), b"abcdef")
         self.assertEqual(_ler_corpo(Normal(), 4, time.monotonic() + 5), b"abcd")
+
+
+class TestPasta(unittest.TestCase):
+    """Pasta local (análise de código): só deste computador, nunca larga demais, exclusão vence e não se contorna."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.raiz = Path(self._tmp.name).resolve()
+        for sub in ("projeto/src", "projeto/segredos", "vizinho"):
+            (self.raiz / sub).mkdir(parents=True)
+        self.projeto = self.raiz / "projeto"
+        self.escopo = Escopo.de_lista([("incluir", "pasta", str(self.projeto)),
+                                       ("excluir", "pasta", str(self.projeto / "segredos"))])
+
+    def ok(self, alvo):
+        d = self.escopo.verificar_pasta(str(alvo))
+        self.assertTrue(d.permitido, d.motivo)
+        return d
+
+    def bloqueia(self, alvo, trecho=""):
+        d = self.escopo.verificar_pasta(str(alvo))
+        self.assertFalse(d.permitido, f"deveria bloquear {alvo}")
+        if trecho:
+            self.assertIn(trecho, d.motivo)
+        return d
+
+    def test_dentro_da_pasta_incluida(self):
+        self.assertEqual(self.ok(self.projeto / "src").alvo, str(self.projeto / "src"))
+        self.ok(self.projeto / "src" / ".." / "src")  # normalizada antes de decidir
+
+    def test_fora_bloqueia(self):
+        self.bloqueia(self.raiz / "vizinho", "fora do escopo")
+        self.bloqueia(self.raiz, "fora do escopo")
+
+    def test_exclusao_vence_e_nao_se_contorna_pela_pasta_de_cima(self):
+        self.bloqueia(self.projeto / "segredos", "excluída")
+        # a pasta de cima levaria a ferramenta para dentro da excluída
+        self.bloqueia(self.projeto, "contém uma pasta excluída")
+
+    def test_caminho_relativo_inexistente_ou_arquivo(self):
+        self.bloqueia("projeto/src", "absoluto")
+        self.bloqueia(self.projeto / "nao-existe", "não existe")
+        arq = self.projeto / "src" / "a.txt"
+        arq.write_text("x", encoding="utf-8")
+        self.bloqueia(arq, "não é pasta")
+        self.bloqueia(str(self.projeto / "src") + "\x00", "")
+
+    def test_pasta_de_rede_nunca(self):
+        for valor in ("\\\\servidor.invalid\\compartilhada", "//servidor.invalid/compartilhada"):
+            with self.subTest(valor):
+                with self.assertRaises(ErroEscopo):
+                    criar_item("incluir", "pasta", valor)
+                self.bloqueia(valor, "rede")
+
+    def _sem_disco(self):
+        """Falha o teste se algo abrir o caminho: rede disfarçada tem de cair ANTES de tocar o disco (o próprio
+        resolve() já seria tráfego SMB, com o hash NTLM do usuário)."""
+        from unittest import mock
+
+        def proibido(*a, **k):
+            raise AssertionError(f"tocou o disco: {a!r}")
+        pilha = __import__("contextlib").ExitStack()
+        pilha.enter_context(mock.patch("pathlib.Path.resolve", proibido))
+        pilha.enter_context(mock.patch("os.lstat", proibido))
+        pilha.enter_context(mock.patch("os.stat", proibido))
+        self.addCleanup(pilha.close)
+        return pilha
+
+    def test_rede_disfarcada_cai_antes_de_tocar_o_disco(self):
+        import os
+        valores = ["//servidor.invalid/compartilhada/x"]
+        if os.name == "nt":
+            valores += ["/\\servidor.invalid\\compartilhada\\x", "\\/servidor.invalid/compartilhada/x",
+                        "\\\\?\\UNC\\servidor.invalid\\compartilhada", "\\\\?\\C:\\projeto",
+                        "\\\\.\\C:\\projeto", "\\\\servidor.invalid\\compartilhada"]
+        for valor in valores:
+            with self.subTest(valor):
+                with self._sem_disco():
+                    with self.assertRaises(ErroEscopo) as erro:
+                        criar_item("incluir", "pasta", valor)
+                    self.assertIn("rede", str(erro.exception))
+                    with self.assertRaises(ErroEscopo):
+                        criar_item("excluir", "pasta", valor)
+                    self.bloqueia(valor, "")
+
+    def test_ligacao_para_rede_bloqueia_sem_seguir(self):
+        """Ligação simbólica (ou junção) no meio do caminho é lida com readlink, sem abrir o destino."""
+        import os
+        import stat as st
+        from types import SimpleNamespace
+
+        from sentinelscope.escopo import _conferir_caminho
+        nt = os.name == "nt"
+        raiz = "C:\\" if nt else "/"
+        sep = "\\" if nt else "/"
+        unc = ["\\\\?\\UNC\\servidor.invalid\\c", "\\\\servidor.invalid\\c", "//servidor.invalid/c",
+               "\\??\\UNC\\servidor.invalid\\c"] if nt else ["//servidor.invalid/c"]
+
+        def fs(ligacoes):
+            def lstat(p):
+                chave = os.path.normcase(str(p))
+                if chave in ligacoes:
+                    return SimpleNamespace(st_mode=st.S_IFLNK, st_reparse_tag=0)
+                return SimpleNamespace(st_mode=st.S_IFDIR, st_reparse_tag=0)
+
+            def readlink(p):
+                return ligacoes[os.path.normcase(str(p))]
+            return {"lstat": lstat, "readlink": readlink}
+
+        link = os.path.normcase(raiz + "proj" + sep + "fuga")
+        for destino in unc:
+            with self.subTest(destino):
+                with self.assertRaises(ErroEscopo) as erro:
+                    _conferir_caminho(raiz + "proj" + sep + "fuga" + sep + "src", **fs({link: destino}))
+                self.assertIn("rede", str(erro.exception))
+        # cadeia: ligação para ligação para rede
+        segunda = os.path.normcase(raiz + "outra")
+        with self.assertRaises(ErroEscopo):
+            _conferir_caminho(raiz + "proj" + sep + "fuga", **fs({link: raiz + "outra", segunda: unc[0]}))
+        # laço: para depois de um número fixo de saltos
+        with self.assertRaises(ErroEscopo):
+            _conferir_caminho(raiz + "proj" + sep + "fuga", **fs({link: raiz + "outra", segunda: link}))
+        # ligação local passa
+        _conferir_caminho(raiz + "proj" + sep + "fuga" + sep + "src", **fs({link: raiz + "dados"}))
+        if nt:  # junção devolve \\?\C:\...: é local
+            _conferir_caminho("C:\\proj\\fuga", **fs({link: "\\\\?\\C:\\dados"}))
+            with self.assertRaises(ErroEscopo):  # volume sem letra: não dá para conferir
+                _conferir_caminho("C:\\proj\\fuga", **fs({link: "\\\\?\\Volume{0000}\\dados"}))
+
+    def test_ligacao_real_para_rede(self):
+        import os
+        ligacao = self.projeto / "src" / "rede"
+        try:
+            os.symlink("\\\\servidor.invalid\\c" if os.name == "nt" else "//servidor.invalid/c", ligacao,
+                       target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("o sistema não deixou criar ligação simbólica")
+        from unittest import mock
+
+        def proibido(*a, **k):
+            raise AssertionError("resolve() seguiria a ligação até a rede")
+        with mock.patch("pathlib.Path.resolve", proibido):
+            self.bloqueia(ligacao / "x", "rede")
+
+    def test_fora_do_escopo_nao_toca_o_disco(self):
+        """Quem só lê não descobre o que existe fora do escopo: o motivo é um só, e nada é aberto."""
+        arq = self.raiz / "vizinho" / "a.txt"
+        arq.write_text("x", encoding="utf-8")
+        motivos = set()
+        with self._sem_disco():
+            for alvo in (self.raiz / "vizinho", self.raiz / "nao-existe", arq, self.raiz / "vizinho" / ".." / "x"):
+                motivos.add(self.bloqueia(alvo, "fora do escopo").motivo)
+        self.assertEqual(len(motivos), 1, motivos)
+
+    def test_inclusao_larga_demais(self):
+        import os
+        largas = [Path(self.raiz.anchor), Path.home(), Path.home().parent]
+        if os.name == "nt":
+            largas.append(Path(os.environ.get("SystemRoot", "C:\\Windows")))
+        else:
+            largas.append(Path("/etc"))
+        for pasta in largas:
+            if not pasta.is_dir():
+                continue
+            with self.subTest(str(pasta)):
+                with self.assertRaises(ErroEscopo):
+                    criar_item("incluir", "pasta", str(pasta))
+        criar_item("excluir", "pasta", str(Path.home()))  # excluir pode ser largo
+
+    def test_inclusao_precisa_existir(self):
+        with self.assertRaises(ErroEscopo):
+            criar_item("incluir", "pasta", str(self.raiz / "nao-existe"))
+        with self.assertRaises(ErroEscopo):
+            criar_item("incluir", "pasta", "relativa/demais")
+
+    def test_atalho_simbolico_para_fora_bloqueia(self):
+        import os
+        ligacao = self.projeto / "src" / "fuga"
+        try:
+            os.symlink(self.raiz / "vizinho", ligacao, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            try:  # no Windows sem permissão de ligação simbólica: junção de pasta, que não pede permissão
+                import _winapi
+                _winapi.CreateJunction(str(self.raiz / "vizinho"), str(ligacao))
+            except (ImportError, OSError):
+                self.skipTest("o sistema não deixou criar ligação simbólica nem junção")
+        self.bloqueia(ligacao, "fora do escopo")
+
+    def test_url_nao_e_pasta_e_pasta_nao_e_url(self):
+        self.bloqueia("http://127.0.0.1:8771/", "absoluto")
+        d = self.escopo.verificar_url(str(self.projeto), ResolvedorSimulado({}))
+        self.assertFalse(d.permitido)
+
+    def test_hash_muda_com_a_pasta(self):
+        outro = Escopo.de_lista([("incluir", "pasta", str(self.projeto / "src"))])
+        self.assertNotEqual(self.escopo.hash, outro.hash)
+
+    def test_nao_maiusculas_no_windows(self):
+        import os
+        if os.name != "nt":
+            self.skipTest("só o Windows ignora maiúsculas no caminho")
+        self.ok(str(self.projeto / "src").upper())
+        self.bloqueia(str(self.projeto / "SEGREDOS"), "excluída")
 
 
 if __name__ == "__main__":

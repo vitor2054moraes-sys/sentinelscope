@@ -29,6 +29,22 @@ EXECUCOES = """CREATE TABLE IF NOT EXISTS execucoes (
 );
 """
 
+ESCOPO_ITENS = """CREATE TABLE IF NOT EXISTS escopo_itens (
+    id          INTEGER PRIMARY KEY,
+    projeto_id  INTEGER NOT NULL REFERENCES projetos(id),
+    efeito      TEXT NOT NULL CHECK (efeito IN ('incluir', 'excluir')),
+    tipo        TEXT NOT NULL CHECK (tipo IN ('dominio', 'curinga', 'ip', 'rede', 'url', 'porta', 'pasta')),
+    valor       TEXT NOT NULL,
+    observacao  TEXT NOT NULL DEFAULT '',
+    criado_por  INTEGER NOT NULL REFERENCES usuarios(id),
+    criado_em   TEXT NOT NULL,
+    UNIQUE (projeto_id, efeito, tipo, valor)
+);
+"""
+
+# tabelas cujo CHECK mudou: (nome, DDL atual, marca que só o DDL novo tem). Banco antigo é refeito na abertura.
+MIGRACOES = (("execucoes", EXECUCOES, "'interrompida'"), ("escopo_itens", ESCOPO_ITENS, "'pasta'"))
+
 ESQUEMA = """
 PRAGMA foreign_keys = ON;
 
@@ -38,6 +54,12 @@ CREATE TABLE IF NOT EXISTS usuarios (
     token_hash  TEXT NOT NULL UNIQUE,
     ativo       INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0, 1)),
     criado_em   TEXT NOT NULL
+);
+
+-- quem já viu o guia de primeiro acesso da interface (só preferência: não dá nem tira permissão)
+CREATE TABLE IF NOT EXISTS guia_visto (
+    usuario_id  INTEGER PRIMARY KEY REFERENCES usuarios(id),
+    visto_em    TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS papeis_usuario (
@@ -61,17 +83,7 @@ CREATE TABLE IF NOT EXISTS projetos (
     CHECK (inicio < fim)
 );
 
-CREATE TABLE IF NOT EXISTS escopo_itens (
-    id          INTEGER PRIMARY KEY,
-    projeto_id  INTEGER NOT NULL REFERENCES projetos(id),
-    efeito      TEXT NOT NULL CHECK (efeito IN ('incluir', 'excluir')),
-    tipo        TEXT NOT NULL CHECK (tipo IN ('dominio', 'curinga', 'ip', 'rede', 'url', 'porta')),
-    valor       TEXT NOT NULL,
-    observacao  TEXT NOT NULL DEFAULT '',
-    criado_por  INTEGER NOT NULL REFERENCES usuarios(id),
-    criado_em   TEXT NOT NULL,
-    UNIQUE (projeto_id, efeito, tipo, valor)
-);
+{ESCOPO_ITENS}
 
 {EXECUCOES}
 CREATE TABLE IF NOT EXISTS aprovacoes (
@@ -137,7 +149,7 @@ BEGIN SELECT RAISE(ABORT, 'auditoria: trilha só de acréscimo (UPDATE recusado)
 
 CREATE TRIGGER IF NOT EXISTS auditoria_sem_delete BEFORE DELETE ON auditoria
 BEGIN SELECT RAISE(ABORT, 'auditoria: trilha só de acréscimo (DELETE recusado)'); END;
-""".replace("{EXECUCOES}", EXECUCOES)
+""".replace("{EXECUCOES}", EXECUCOES).replace("{ESCOPO_ITENS}", ESCOPO_ITENS)
 
 
 def agora_utc() -> str:
@@ -159,31 +171,34 @@ class Banco:
             self._migrar()
 
     def _migrar(self) -> None:
-        """Banco criado antes do estado 'interrompida' (15/12/2026): refaz a tabela `execucoes` com a regra nova.
+        for nome, ddl, marca in MIGRACOES:
+            self._refazer_tabela(nome, ddl, marca)
+
+    def _refazer_tabela(self, nome: str, ddl: str, marca: str) -> None:
+        """Banco criado antes de um CHECK novo (estado 'interrompida' e tipo 'pasta', 15/12/2026): refaz a tabela.
 
         O SQLite não muda um CHECK no lugar. O caminho é o recomendado por ele: chaves estrangeiras desligadas, tabela
-        nova, cópia de TODAS as linhas, troca de nome e conferência das chaves, tudo numa transação (ou entra tudo,
-        ou nada). A auditoria e as outras tabelas não são tocadas."""
-        linha = self.con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'execucoes'").fetchone()
-        if linha is None or "'interrompida'" in linha[0]:
+        nova, cópia de TODAS as linhas (colunas pelo nome), troca de nome e conferência das chaves que apontam para
+        ela, tudo numa transação (ou entra tudo, ou nada). As outras tabelas não são tocadas."""
+        linha = self.con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (nome,)).fetchone()
+        if linha is None or marca in linha[0]:
             return
         self.con.execute("PRAGMA foreign_keys = OFF")
         try:
             self.con.execute("BEGIN IMMEDIATE")
             try:
-                antes = self.con.execute("SELECT count(*) FROM execucoes").fetchone()[0]
-                self.con.execute(EXECUCOES.replace("CREATE TABLE IF NOT EXISTS execucoes (",
-                                                   "CREATE TABLE execucoes_nova ("))
-                colunas = ", ".join(f'"{c[1]}"' for c in self.con.execute("PRAGMA table_info(execucoes)"))
-                self.con.execute(f"INSERT INTO execucoes_nova ({colunas}) SELECT {colunas} FROM execucoes")
-                self.con.execute("DROP TABLE execucoes")
-                self.con.execute("ALTER TABLE execucoes_nova RENAME TO execucoes")
-                depois = self.con.execute("SELECT count(*) FROM execucoes").fetchone()[0]
-                # só o que a troca pode quebrar: quem aponta para execucoes (um problema antigo noutra tabela não
+                antes = self.con.execute(f'SELECT count(*) FROM "{nome}"').fetchone()[0]
+                self.con.execute(ddl.replace(f"CREATE TABLE IF NOT EXISTS {nome} (", f'CREATE TABLE "{nome}_nova" ('))
+                colunas = ", ".join(f'"{c[1]}"' for c in self.con.execute(f'PRAGMA table_info("{nome}")'))
+                self.con.execute(f'INSERT INTO "{nome}_nova" ({colunas}) SELECT {colunas} FROM "{nome}"')
+                self.con.execute(f'DROP TABLE "{nome}"')
+                self.con.execute(f'ALTER TABLE "{nome}_nova" RENAME TO "{nome}"')
+                depois = self.con.execute(f'SELECT count(*) FROM "{nome}"').fetchone()[0]
+                # só o que a troca pode quebrar: quem aponta para esta tabela (um problema antigo noutra tabela não
                 # pode impedir o app de abrir)
-                quebradas = [r for r in self.con.execute("PRAGMA foreign_key_check") if r[2] == "execucoes"]
+                quebradas = [r for r in self.con.execute("PRAGMA foreign_key_check") if r[2] == nome]
                 if depois != antes or quebradas:
-                    raise sqlite3.IntegrityError("migração de execucoes não conferiu: nada foi mudado")
+                    raise sqlite3.IntegrityError(f"migração de {nome} não conferiu: nada foi mudado")
                 self.con.execute("COMMIT")
             except BaseException:
                 self.con.execute("ROLLBACK")

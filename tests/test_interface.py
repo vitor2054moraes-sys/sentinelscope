@@ -53,6 +53,28 @@ class TestInterface(unittest.TestCase):
         usados = set(re.findall(r'\$\("#([A-Za-z][\w-]*)', self.ler("app.js")))
         self.assertEqual(usados - ids, set())
 
+    def test_analise_de_codigo_na_tela(self):  # escopo do tipo pasta, perfis Gitleaks/Trivy e a ferramenta no pedido
+        html, js = self.ler("index.html"), self.ler("app.js")
+        self.assertIn('<option value="pasta">', html)
+        for f in ("gitleaks", "trivy"):
+            self.assertRegex(html, rf'<input type="radio" name="perfil" value="{f}" id="w-perfil-{f}">')
+        self.assertIn("ferramenta: perfilEscolhido()", js)
+        self.assertIn("ehUrl(alvo) ? { url: alvo } : { pasta: alvo }", js)
+        self.assertIn("radio.disabled = !ligada", js)  # radio só liga com o executável conferido pelo servidor
+
+    def test_guia_de_primeiro_acesso(self):  # aparece por usuário (servidor), reabre pelo botão, sem disco do navegador
+        html, js = self.ler("index.html"), self.ler("app.js")
+        self.assertIn('id="b-guia"', html)
+        self.assertRegex(html, r'<div class="guia" id="guia" role="dialog"')
+        self.assertIn('api("POST", "/api/eu/guia", {})', js)
+        self.assertIn("if (!E.eu || E.eu.guia_visto) return;", js)
+        alvos = re.findall(r'alvo: "([^"]+)"', js)
+        self.assertGreaterEqual(len(alvos), 10)
+        ids = set(re.findall(r'\sid="([^"]+)"', html))
+        for a in alvos:  # todo alvo do guia por id existe na tela
+            for i in re.findall(r"#([A-Za-z][\w-]*)", a):
+                self.assertIn(i, ids, a)
+
     def test_sem_dados_ficticios(self):
         self.assertFalse((PASTA / "dados-ficticios.js").exists())
         self.assertNotIn("dados-ficticios", self.ler("index.html"))

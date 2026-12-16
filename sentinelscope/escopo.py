@@ -24,15 +24,18 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Iterable, Sequence
 from urllib.parse import unquote, urljoin
 
 Resolvedor = Callable[[str], Sequence[str]]
 
 EFEITOS = ("incluir", "excluir")
-TIPOS = ("dominio", "curinga", "ip", "rede", "url", "porta")
+TIPOS = ("dominio", "curinga", "ip", "rede", "url", "porta", "pasta")  # pasta = pasta local (análise de código)
 ESQUEMAS = {"http": 80, "https": 443}
 MAX_URL = 2048
 
@@ -374,11 +377,212 @@ def criar_item(efeito: str, tipo: str, valor: str) -> ItemEscopo:
             raise ErroEscopo("item url é prefixo de caminho: sem consulta (?)")
         return ItemEscopo(efeito, tipo, f"{url.esquema}://{url.host_url}:{url.porta}{_caminho_prefixo(url.caminho)}")
 
+    if tipo == "pasta":
+        pasta = normalizar_pasta(valor, existir=incluir)
+        if incluir:
+            motivo = _pasta_larga_demais(pasta)
+            if motivo:
+                raise ErroEscopo(motivo)
+        return ItemEscopo(efeito, tipo, str(pasta))
+
     # porta
     a, b = _faixa_portas(valor)
     if incluir and b - a + 1 > MAX_PORTAS_POR_FAIXA:
         raise ErroEscopo(f"faixa de portas larga demais: {a}-{b} (máximo {MAX_PORTAS_POR_FAIXA} portas)")
     return ItemEscopo(efeito, tipo, f"{a}" if a == b else f"{a}-{b}")
+
+
+# --------------------------------------------------------------------------------------------- pasta local
+
+REDE = "pasta de rede não: só pasta deste computador, com letra de unidade (ex.: C:\\projetos\\app)"
+ABSOLUTO = "pasta: use o caminho absoluto (ex.: C:\\projetos\\app ou /srv/projetos/app)"
+_SEPARADORES = "\\/"
+_REPARSE_JUNCAO = 0xA0000003      # IO_REPARSE_TAG_MOUNT_POINT
+_REPARSE_SUBSTITUTO = 0x20000000  # bit "name surrogate": a marca aponta para outro lugar
+_SALTOS = 40
+
+
+def _forma_local(texto: str) -> None:
+    """Só o texto, sem tocar o disco. No Windows, só letra de unidade + raiz (C:\\...): \\\\servidor, //servidor,
+    /\\servidor, \\/servidor, \\\\?\\ e \\\\.\\ caem aqui ANTES de qualquer abertura (abrir já seria SMB, com o hash
+    NTLM do usuário)."""
+    if len(texto) >= 2 and texto[0] in _SEPARADORES and texto[1] in _SEPARADORES:
+        raise ErroEscopo(REDE)
+    if os.name != "nt":
+        if not texto.startswith("/"):
+            raise ErroEscopo(ABSOLUTO)
+        return
+    p = PureWindowsPath(texto)
+    if not p.drive:
+        raise ErroEscopo(ABSOLUTO)
+    if not re.fullmatch(r"[A-Za-z]:", p.drive):
+        raise ErroEscopo(REDE)
+    if not p.root:
+        raise ErroEscopo(ABSOLUTO)
+    if ":" in texto[2:]:
+        raise ErroEscopo("pasta: ':' só depois da letra da unidade")
+
+
+def _unidade_local(unidade: str, _fundo: int = 0) -> None:
+    """A letra é de disco deste computador? Pergunta ao Windows pela tabela de unidades, sem abrir nada nela."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        tipo = k.GetDriveTypeW(unidade + "\\")
+        buf = ctypes.create_unicode_buffer(1024)
+        n = k.QueryDosDeviceW(unidade, buf, 1024)
+    except (AttributeError, OSError):
+        raise ErroEscopo("não deu para conferir a unidade: trata como rede") from None
+    if tipo == 1:  # DRIVE_NO_ROOT_DIR
+        raise ErroEscopo("a pasta não existe")
+    if tipo not in (2, 3, 5, 6):  # removível, fixo, CD, RAM; 4 = DRIVE_REMOTE
+        raise ErroEscopo(REDE)
+    destino = buf.value if n else ""
+    baixo = destino.lower()
+    if any(m in baixo for m in ("\\device\\mup", "lanmanredirector", "webdav", "rdpdr", "\\unc\\")):
+        raise ErroEscopo(REDE)
+    if destino.startswith("\\??\\"):  # subst: a letra aponta para uma pasta de outra unidade
+        resto = destino[4:]
+        if _fundo >= 4 or not re.match(r"[A-Za-z]:\\", resto):
+            raise ErroEscopo(REDE)
+        _unidade_local(resto[:2], _fundo + 1)
+
+
+def _e_ligacao(st) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    marca = getattr(st, "st_reparse_tag", 0) or 0
+    if marca == _REPARSE_JUNCAO:
+        return True
+    if marca & _REPARSE_SUBSTITUTO:
+        raise ErroEscopo("ligação de tipo desconhecido no caminho: não dá para conferir o destino")
+    return False
+
+
+def _alvo_local(alvo: str, pasta_da_ligacao: Path) -> str:
+    """Destino de uma ligação, absoluto e local; rede ou volume sem letra viram erro. Nada é aberto aqui."""
+    if os.name == "nt":
+        for prefixo in ("\\\\?\\", "\\??\\"):
+            if alvo.startswith(prefixo):
+                resto = alvo[len(prefixo):]
+                if not re.match(r"[A-Za-z]:\\", resto):
+                    raise ErroEscopo(REDE if resto[:4].upper() == "UNC\\" else
+                                     "ligação para volume sem letra: não dá para conferir o destino")
+                alvo = resto
+                break
+        if len(alvo) >= 2 and alvo[0] in _SEPARADORES and alvo[1] in _SEPARADORES:
+            raise ErroEscopo(REDE)
+        p = PureWindowsPath(alvo)
+        if p.drive and not p.root:
+            raise ErroEscopo("ligação relativa à unidade: não dá para conferir o destino")
+        if not p.drive:
+            alvo = (pasta_da_ligacao.drive + alvo) if p.root else os.path.join(str(pasta_da_ligacao), alvo)
+        alvo = os.path.normpath(alvo)
+        _forma_local(alvo)
+        _unidade_local(PureWindowsPath(alvo).drive)
+        return alvo
+    if alvo.startswith("//"):
+        raise ErroEscopo(REDE)
+    return alvo if alvo.startswith("/") else os.path.join(str(pasta_da_ligacao), alvo)
+
+
+def _conferir_caminho(texto: str, *, lstat=os.lstat, readlink=os.readlink) -> None:
+    """Percorre o caminho pedaço por pedaço SEM seguir ligações (lstat + readlink). Se alguma ligação ou junção
+    apontar para a rede, para antes do resolve(), que abriria o destino."""
+    base = Path(texto)
+    atual, pendentes, saltos = Path(base.anchor), list(base.parts[1:]), 0
+    while pendentes:
+        nome = pendentes.pop(0)
+        if nome in ("", "."):
+            continue
+        if nome == "..":
+            atual = atual.parent
+            continue
+        proximo = atual / nome
+        try:
+            st = lstat(str(proximo))
+        except (FileNotFoundError, NotADirectoryError):
+            return  # o resto não existe: não há ligação para seguir (o resolve dirá "não existe")
+        except OSError as e:
+            raise ErroEscopo(f"pasta ilegível: {type(e).__name__}") from None
+        if not _e_ligacao(st):
+            atual = proximo
+            continue
+        saltos += 1
+        if saltos > _SALTOS:
+            raise ErroEscopo("ligações demais no caminho (laço?)")
+        try:
+            alvo = readlink(str(proximo))
+        except (OSError, ValueError):
+            raise ErroEscopo("ligação ilegível no caminho") from None
+        novo = Path(_alvo_local(alvo, atual))
+        atual, pendentes = Path(novo.anchor), list(novo.parts[1:]) + pendentes
+
+
+def _previa_textual(texto) -> str:
+    """Validação e normalização só no texto (sem disco). No Windows o próprio sistema tira o '..' pelo texto."""
+    if not isinstance(texto, str) or not texto.strip() or "\x00" in texto or len(texto) > 1024:
+        raise ErroEscopo("pasta inválida")
+    texto = texto.strip()
+    _forma_local(texto)
+    return os.path.normpath(texto) if os.name == "nt" else texto
+
+
+def normalizar_pasta(texto: str, *, existir: bool = True) -> Path:
+    """Caminho absoluto, normalizado e com ligações simbólicas resolvidas (a decisão vale para o lugar de verdade).
+    Pasta de rede nunca: o núcleo não faz tráfego para fora da máquina. A ordem importa: texto, unidade, ligações
+    (sem abrir), e só então o resolve()."""
+    texto = _previa_textual(texto)
+    if os.name == "nt":
+        _unidade_local(PureWindowsPath(texto).drive)
+    _conferir_caminho(texto)
+    try:
+        pasta = Path(texto).resolve(strict=existir)
+    except FileNotFoundError:
+        raise ErroEscopo("a pasta não existe") from None
+    except (OSError, RuntimeError) as e:
+        raise ErroEscopo(f"pasta ilegível: {type(e).__name__}") from None
+    _forma_local(str(pasta))  # segunda guarda: o lugar de verdade também tem de ser C:\... (ou /...)
+    if existir and not pasta.is_dir():
+        raise ErroEscopo("isto não é pasta")
+    return pasta
+
+
+def _chave(p: Path) -> str:
+    return os.path.normcase(str(p))
+
+
+def _dentro(p: Path, base: Path) -> bool:
+    """p é base ou fica dentro de base (no Windows, sem diferença de maiúsculas)."""
+    a, b = _chave(p), _chave(base)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def _pastas_do_sistema() -> list[Path]:
+    if os.name == "nt":
+        nomes = [os.environ.get(v) for v in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData")]
+        return [Path(n) for n in nomes if n]
+    return [Path(n) for n in ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys",
+                              "/var", "/root", "/opt")]
+
+
+def _pasta_larga_demais(pasta: Path) -> str | None:
+    """Inclusão: nem a raiz do disco, nem a pasta do usuário (ou as de cima), nem pasta do sistema."""
+    if pasta.parent == pasta:
+        return f"pasta larga demais: {pasta} é a raiz do disco"
+    casa = Path.home().resolve()
+    if _dentro(casa, pasta):
+        return f"pasta larga demais: {pasta} contém a pasta inteira do usuário; escolha a pasta do projeto"
+    for sistema in _pastas_do_sistema():
+        try:
+            sistema = sistema.resolve()
+        except OSError:
+            continue
+        if _dentro(pasta, sistema) or _dentro(sistema, pasta):
+            return f"pasta do sistema não: {pasta}"
+    return None
 
 
 # --------------------------------------------------------------------------------------------- decisão
@@ -527,6 +731,33 @@ class Escopo:
         return f"domínio fora do escopo: {host}"
 
     # ---- decisão
+    def verificar_pasta(self, alvo) -> Decisao:
+        """Pasta local para análise de código. Permitida só se estiver dentro de uma pasta incluída, fora de toda
+        exclusão, e sem pasta excluída DENTRO dela (a ferramenta leria a pasta inteira)."""
+        texto = str(alvo)[:1024] if alvo is not None else ""
+        fora = "pasta fora do escopo (nenhuma pasta incluída a contém)"
+        incluidas = [Path(i.valor) for i in self._de("incluir", "pasta")]
+        try:  # primeiro só o texto: fora do escopo não se abre nada (nem se diz se existe)
+            previa = Path(_previa_textual(texto))
+        except ErroEscopo as e:
+            return Decisao(False, str(e), texto, escopo_hash=self.hash)
+        if not any(_dentro(previa, base) for base in incluidas):
+            return Decisao(False, fora, texto, escopo_hash=self.hash)
+        try:
+            pasta = normalizar_pasta(texto, existir=True)
+        except ErroEscopo as e:
+            return Decisao(False, str(e), texto, escopo_hash=self.hash)
+        if not any(_dentro(pasta, base) for base in incluidas):  # uma ligação lá dentro levou para fora
+            return Decisao(False, fora, str(pasta), escopo_hash=self.hash)
+        for i in self._de("excluir", "pasta"):
+            excluida = Path(i.valor)
+            if _dentro(pasta, excluida):
+                return Decisao(False, f"pasta excluída do escopo: {i.valor}", str(pasta), escopo_hash=self.hash)
+            if _dentro(excluida, pasta):
+                return Decisao(False, f"a pasta contém uma pasta excluída ({i.valor}): escolha uma subpasta",
+                               str(pasta), escopo_hash=self.hash)
+        return Decisao(True, "pasta dentro do escopo", str(pasta), escopo_hash=self.hash)
+
     def verificar_url(self, alvo, resolvedor: Resolvedor) -> Decisao:
         """Decide se `alvo` pode receber uma requisição. Nunca levanta: erro vira bloqueio com motivo."""
         bruto = alvo.texto() if isinstance(alvo, UrlNormalizada) else str(alvo)

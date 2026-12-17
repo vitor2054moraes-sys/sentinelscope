@@ -17,6 +17,7 @@ from typing import Callable
 from . import adaptadores, codigo
 from .auditoria import Auditoria
 from .banco import Banco
+from .cofre import Cofre
 from .erros import Negado
 from .escopo import Decisao, ErroEscopo, Escopo, ItemEscopo, ResolvedorSoLocal, criar_item
 from .http_fixado import FabricaConexao, fabrica_padrao
@@ -26,6 +27,7 @@ from .passivo import FERRAMENTA, MAX_REDIRECIONAMENTOS, ChecagemPassiva
 from .projetos import (DadosInvalidos, Periodo, conferir_frase, formatar_horario, frase_criacao, frase_execucao,
                        texto_obrigatorio)
 from .redacao import redigir_obj, redigir_url
+from .segundo_fator import PREFIXO_SESSAO, CodigoInvalido, SegundoFator
 
 MAX_ALVOS = 50
 PAPEIS_PRIMEIRO_ACESSO = ("admin", "aprovador", "operador")
@@ -61,7 +63,7 @@ def hash_token(token: str) -> str:
 class Servico:
     def __init__(self, banco: Banco, *, resolvedor: Callable | None = None,
                  relogio: Callable[[], datetime] | None = None, fabrica: FabricaConexao = fabrica_padrao,
-                 so_loopback: bool | None = None):
+                 so_loopback: bool | None = None, cofre: Cofre | None = None):
         self.banco = banco
         self.resolvedor = resolvedor or ResolvedorSoLocal()
         self.agora = relogio or (lambda: datetime.now(timezone.utc))
@@ -73,6 +75,7 @@ class Servico:
         self._primeiro_acesso: dict | None = None
         self._trava_primeiro_acesso = threading.Lock()
         self._desligando = False
+        self.fator = SegundoFator(banco, self.agora, cofre)
 
     def _agora_txt(self) -> str:
         return formatar_horario(self.agora())
@@ -123,10 +126,126 @@ class Servico:
         return Usuario(linha["id"], linha["nome"], frozenset(papeis))
 
     def autenticar(self, token: str | None) -> Usuario | None:
+        return self.identificar(token)[0]
+
+    def identificar(self, token: str | None) -> tuple[Usuario | None, str]:
+        """(usuário, "") — ou (None, motivo). Token de SESSÃO (do segundo fator) ou token do usuário; com o 2º fator
+        ativo, o token do usuário sozinho não entra (motivo "precisa_codigo": abra uma sessão com `entrar`)."""
         if not token or len(token) > 200:
-            return None
+            return None, ""
+        if token.startswith(PREFIXO_SESSAO):
+            uid = self.fator.usuario_da_sessao(token)
+            linha = self.banco.um("SELECT * FROM usuarios WHERE id = ? AND ativo = 1", (uid,)) if uid else None
+            return (self._usuario(linha), "") if linha else (None, "")
         linha = self.banco.um("SELECT * FROM usuarios WHERE token_hash = ? AND ativo = 1", (hash_token(token),))
-        return self._usuario(linha) if linha else None
+        if linha is None:
+            return None, ""
+        if self.fator.ativo(linha["id"]):
+            return None, "precisa_codigo"
+        return self._usuario(linha), ""
+
+    # ------------------------------------------------------------------ segundo fator (sessão 02)
+    def precisa_2fa(self, u: Usuario) -> bool:
+        """Admin sem segundo fator: fica em pendência na API até cadastrar."""
+        return "admin" in u.papeis and not self.fator.ativo(u.id)
+
+    def situacao_fator(self, u: Usuario) -> dict:
+        exigir(u, "ler")
+        return {"ativo": self.fator.ativo(u.id), "obrigatorio": "admin" in u.papeis,
+                "codigos_restantes": self.fator.restantes(u.id)}
+
+    def entrar(self, token: str | None, codigo: str | None) -> dict:
+        """Token do usuário + código do aplicativo (ou de recuperação) → sessão. Erro conta nas tentativas."""
+        linha = None
+        if token and len(token) <= 200 and not token.startswith(PREFIXO_SESSAO):
+            linha = self.banco.um("SELECT * FROM usuarios WHERE token_hash = ? AND ativo = 1", (hash_token(token),))
+        if linha is None:
+            raise Negado("token ausente ou inválido")
+        u = self._usuario(linha)
+        try:
+            tipo = self.fator.conferir(u.id, codigo)
+        except CodigoInvalido as e:
+            self._negar(u.nome, "sessao.entrar", e)
+            raise
+        sessao = self.fator.abrir_sessao(u.id)
+        detalhes = {"com": tipo}
+        if tipo == "recuperacao":
+            sessao["recuperacao_restantes"] = detalhes["restam"] = self.fator.restantes(u.id)
+        self.auditoria.registrar(usuario=u.nome, acao="sessao.entrar", resultado="ok", detalhes=detalhes)
+        return sessao
+
+    def sair(self, token: str | None) -> dict:
+        return {"saiu": bool(token and token.startswith(PREFIXO_SESSAO) and self.fator.fechar_sessao(token))}
+
+    def iniciar_fator(self, u: Usuario, codigo: str | None = None) -> dict:
+        """Começa o cadastro. Com o 2º fator já ativo é a TROCA de celular: pede um código válido (do aplicativo ou de
+        recuperação), para quem só pegou a sessão aberta não trocar o celular de ninguém."""
+        exigir(u, "ler")
+        if self.fator.ativo(u.id):
+            try:
+                self.fator.conferir(u.id, codigo)
+            except CodigoInvalido as e:
+                self._negar(u.nome, "segundo_fator.trocar", e)
+                raise
+        return self.fator.iniciar(u.id, u.nome)
+
+    def confirmar_fator(self, u: Usuario, codigo: str | None) -> dict:
+        """Ativa (ou troca) e devolve os 10 códigos de recuperação UMA vez e uma sessão nova (as outras caem)."""
+        exigir(u, "ler")
+        trocou = self.fator.ativo(u.id)
+        try:
+            codigos = self.fator.confirmar(u.id, codigo)
+        except CodigoInvalido as e:
+            self._negar(u.nome, "segundo_fator.ativar", e)
+            raise
+        self.auditoria.registrar(usuario=u.nome, acao="segundo_fator.trocar" if trocou else "segundo_fator.ativar",
+                                 resultado="ok", detalhes={"codigos": len(codigos)})
+        return {"codigos_recuperacao": codigos, **self.fator.abrir_sessao(u.id)}
+
+    def novos_codigos(self, u: Usuario, codigo: str | None) -> dict:
+        """Pede o código do APLICATIVO (não um de recuperação): os antigos deixam de valer."""
+        exigir(u, "ler")
+        try:
+            self.fator.conferir(u.id, codigo, recuperacao=False)
+        except CodigoInvalido as e:
+            self._negar(u.nome, "segundo_fator.codigos", e)
+            raise
+        codigos = self.fator.novos_codigos(u.id)
+        self.auditoria.registrar(usuario=u.nome, acao="segundo_fator.codigos", resultado="ok",
+                                 detalhes={"codigos": len(codigos)})
+        return {"codigos_recuperacao": codigos}
+
+    def desativar_fator(self, u: Usuario, codigo: str | None) -> dict:
+        exigir(u, "ler")
+        try:
+            if "admin" in u.papeis:
+                raise Negado("o segundo fator é obrigatório para o admin: para mudar de celular, use \"Trocar de celular\"")
+            self.fator.conferir(u.id, codigo)
+        except Negado as e:
+            self._negar(u.nome, "segundo_fator.desativar", e)
+            raise
+        self.fator.zerar(u.id, sessoes=False)   # a sessão aberta continua; o token volta a entrar sozinho
+        self.auditoria.registrar(usuario=u.nome, acao="segundo_fator.desativar", resultado="ok")
+        return {"ativo": False}
+
+    def zerar_fator(self, autor: Usuario | None, nome: str, *, por_sistema: bool = False) -> dict:
+        """Tira o 2º fator de OUTRO usuário (perdeu o celular e os códigos; confira a identidade fora do sistema).
+        `por_sistema` = linha de comando no computador do app, para o caso de não sobrar admin com acesso."""
+        quem = "sistema" if por_sistema else (autor.nome if autor else "anonimo")
+        try:
+            if not por_sistema:
+                exigir(autor, "usuario.gerenciar")
+            alvo = self.usuario_por_nome(nome)
+            if not por_sistema and alvo.id == autor.id:
+                raise Negado("ninguém zera o próprio segundo fator pela API (quem pegou a sessão não tira a proteção): "
+                             "troque de celular, ou use a linha de comando no computador do app")
+        except (Negado, NaoEncontrado) as e:
+            self._negar(quem, "segundo_fator.zerar", e, detalhes={"nome": str(nome)[:64]})
+            raise
+        havia = self.fator.zerar(alvo.id)
+        self.auditoria.registrar(usuario=quem, acao="segundo_fator.zerar", resultado="ok",
+                                 detalhes={"nome": alvo.nome, "havia": havia})
+        return {"nome": alvo.nome, "havia": havia}
 
     def guia_visto(self, autor: Usuario) -> bool:
         return self.banco.um("SELECT 1 FROM guia_visto WHERE usuario_id = ?", (autor.id,)) is not None
@@ -145,7 +264,7 @@ class Servico:
         exigir(autor, "usuario.gerenciar")
         linhas = self.banco.todos("SELECT * FROM usuarios ORDER BY id")
         return [{"nome": l["nome"], "papeis": sorted(self._usuario(l).papeis), "ativo": bool(l["ativo"]),
-                 "criado_em": l["criado_em"]} for l in linhas]
+                 "criado_em": l["criado_em"], "segundo_fator": self.fator.ativo(l["id"])} for l in linhas]
 
     def desativar_usuario(self, autor: Usuario | None, nome: str) -> dict:
         """O token deixa de valer na hora. Não há reativar: quem precisa de acesso de novo ganha usuário novo."""
@@ -164,6 +283,7 @@ class Servico:
             cur = self.banco.executar("UPDATE usuarios SET ativo = 0 WHERE id = ? AND EXISTS "
                                       "(SELECT 1 FROM usuarios WHERE id = ? AND ativo = 1)", (alvo.id, autor.id))
             if cur.rowcount == 1:
+                self.fator.fechar_sessoes(alvo.id)
                 self.auditoria.registrar(usuario=autor.nome, acao="usuario.desativar", resultado="ok",
                                          detalhes={"nome": alvo.nome})
         if cur.rowcount != 1:
@@ -418,7 +538,7 @@ class Servico:
         if not aprov:
             raise Negado("execução sem registro de aprovação")
         if ex["modo"] != "passivo" or ex["ferramenta"] not in {FERRAMENTA} | codigo.FERRAMENTAS_CODIGO:
-            raise Negado("só a checagem passiva e a análise de código (Gitleaks, Trivy) estão ligadas nesta etapa")
+            raise Negado("só a checagem passiva e a análise de código (Gitleaks, Trivy, Semgrep) estão ligadas nesta etapa")
         if ex["ferramenta"] in codigo.FERRAMENTAS_CODIGO:
             codigo.conferir(ex["ferramenta"], usar_cache=True)  # sumiu ou foi trocada depois do pedido: não começa
         self._exigir_projeto_vigente(projeto)

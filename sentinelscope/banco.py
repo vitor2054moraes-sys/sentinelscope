@@ -62,6 +62,40 @@ CREATE TABLE IF NOT EXISTS guia_visto (
     visto_em    TEXT NOT NULL
 );
 
+-- segundo fator (sessão 02): semente cifrada pelo cofre (DPAPI no Windows), amarrada ao usuário; NULL = não ativo
+CREATE TABLE IF NOT EXISTS segundo_fator (
+    usuario_id     INTEGER PRIMARY KEY REFERENCES usuarios(id),
+    semente        TEXT,
+    pendente       TEXT,
+    ultimo_passo   INTEGER,
+    erros          INTEGER NOT NULL DEFAULT 0,
+    bloqueado_ate  TEXT,
+    ativo_em       TEXT
+);
+
+-- códigos de recuperação: só o HMAC (chave em segredos_app), uso único
+CREATE TABLE IF NOT EXISTS codigos_recuperacao (
+    codigo_hmac  TEXT PRIMARY KEY,
+    usuario_id   INTEGER NOT NULL REFERENCES usuarios(id),
+    usado_em     TEXT
+);
+CREATE INDEX IF NOT EXISTS codigos_recuperacao_usuario ON codigos_recuperacao(usuario_id);
+
+-- sessões abertas com o segundo fator: só o hash do token de sessão
+CREATE TABLE IF NOT EXISTS sessoes (
+    token_hash  TEXT PRIMARY KEY,
+    usuario_id  INTEGER NOT NULL REFERENCES usuarios(id),
+    criada_em   TEXT NOT NULL,
+    expira_em   TEXT NOT NULL,
+    ultimo_uso  TEXT NOT NULL
+);
+
+-- segredos do próprio app, cada um guardado pelo cofre
+CREATE TABLE IF NOT EXISTS segredos_app (
+    nome   TEXT PRIMARY KEY,
+    valor  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS papeis_usuario (
     usuario_id  INTEGER NOT NULL REFERENCES usuarios(id),
     papel       TEXT NOT NULL CHECK (papel IN ('admin', 'aprovador', 'operador', 'leitor')),

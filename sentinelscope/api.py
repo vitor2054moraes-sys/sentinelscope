@@ -31,6 +31,7 @@ from .escopo import ErroEscopo
 from .limites import LimiteInvalido
 from .papeis import PermissaoNegada, exigir
 from .projetos import DadosInvalidos, frase_execucao
+from .segundo_fator import CodigoInvalido
 from .servico import Conflito, NaoEncontrado, Servico
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -87,9 +88,10 @@ class ApiLocal(ThreadingHTTPServer):
 
 
 class ErroHttp(Exception):
-    def __init__(self, status: int, mensagem: str):
+    def __init__(self, status: int, mensagem: str, **extra):
         super().__init__(mensagem)
         self.status = status
+        self.extra = extra   # campos a mais no JSON do erro (ex.: precisa_codigo, codigo)
 
 
 ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in (
@@ -97,6 +99,14 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("POST", r"/api/primeiro-acesso", "primeiro_acesso"),
     ("GET", r"/api/eu", "eu"),
     ("POST", r"/api/eu/guia", "marcar_guia"),
+    ("POST", r"/api/sessao", "entrar"),
+    ("POST", r"/api/sair", "sair"),
+    ("GET", r"/api/segundo-fator", "fator"),
+    ("POST", r"/api/segundo-fator/iniciar", "fator_iniciar"),
+    ("POST", r"/api/segundo-fator/confirmar", "fator_confirmar"),
+    ("POST", r"/api/segundo-fator/codigos", "fator_codigos"),
+    ("POST", r"/api/segundo-fator/desativar", "fator_desativar"),
+    ("POST", r"/api/usuarios/([A-Za-z0-9._-]{2,64})/segundo-fator/zerar", "fator_zerar"),
     ("GET", r"/api/usuarios", "listar_usuarios"),
     ("POST", r"/api/usuarios", "criar_usuario"),
     ("POST", r"/api/usuarios/([A-Za-z0-9._-]{2,64})/desativar", "desativar_usuario"),
@@ -123,7 +133,9 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/auditoria", "auditoria"),
     ("GET", r"/api/auditoria/verificar", "verificar_auditoria"),
 )]
-SEM_TOKEN = {"saude", "primeiro_acesso"}  # o primeiro acesso pede o código do arquivo local, não token
+SEM_TOKEN = {"saude", "primeiro_acesso", "entrar"}  # primeiro acesso: código do arquivo local; entrar: token + código
+# admin sem segundo fator (pendência): só alcança isto até cadastrar
+PENDENCIA_LIBERA = {"eu", "marcar_guia", "sair", "fator", "fator_iniciar", "fator_confirmar"}
 
 
 class _Manipulador(BaseHTTPRequestHandler):
@@ -176,10 +188,10 @@ class _Manipulador(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _erro(self, status: int, mensagem: str):
+    def _erro(self, status: int, mensagem: str, **campos):
         self._drenar()
         extra = (("WWW-Authenticate", "Bearer"),) if status == 401 else ()
-        self._json(status, {"erro": mensagem}, extra)
+        self._json(status, {"erro": mensagem, **campos}, extra)
 
     # ------------------------------------------------------------------ guardas
     def _guarda(self) -> None:
@@ -192,10 +204,15 @@ class _Manipulador(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
             raise ErroHttp(403, "requisição de outro site recusada")
 
+    def _token(self) -> str:
+        esquema, _, token = self.headers.get("Authorization", "").partition(" ")
+        return token.strip() if esquema.lower() == "bearer" else ""
+
     def _usuario(self):
-        auth = self.headers.get("Authorization", "")
-        esquema, _, token = auth.partition(" ")
-        usuario = self.server.servico.autenticar(token.strip()) if esquema.lower() == "bearer" else None
+        usuario, motivo = self.server.servico.identificar(self._token())
+        if motivo == "precisa_codigo":
+            raise ErroHttp(401, "este usuário tem segundo fator: informe o código do aplicativo (POST /api/sessao)",
+                           precisa_codigo=True)
         if usuario is None:
             raise ErroHttp(401, "token ausente ou inválido (Authorization: Bearer <token>)")
         return usuario
@@ -232,7 +249,11 @@ class _Manipulador(BaseHTTPRequestHandler):
             for m, padrao, nome in ROTAS:
                 achou = padrao.fullmatch(caminho)
                 if achou and m == metodo:
+                    self._rota = nome
                     usuario = None if nome in SEM_TOKEN else self._usuario()
+                    if usuario is not None and nome not in PENDENCIA_LIBERA and self.server.servico.precisa_2fa(usuario):
+                        raise ErroHttp(403, "cadastre o segundo fator primeiro: ele é obrigatório para o admin",
+                                       codigo="pendencia_2fa")
                     if usuario is not None and metodo == "GET":
                         exigir(usuario, "ler")
                     corpo = self._corpo() if metodo == "POST" else {}
@@ -243,7 +264,12 @@ class _Manipulador(BaseHTTPRequestHandler):
                 raise ErroHttp(405, "método não permitido nesta rota")
             raise ErroHttp(404, "rota não encontrada")
         except ErroHttp as e:
-            self._erro(e.status, str(e))
+            self._erro(e.status, str(e), **e.extra)
+        except CodigoInvalido as e:
+            if getattr(self, "_rota", "") == "entrar":
+                self._erro(401, str(e), precisa_codigo=True)
+            else:
+                self._erro(403, str(e))
         except NaoEncontrado as e:
             self._erro(404, str(e))
         except Conflito as e:
@@ -318,7 +344,37 @@ class _Manipulador(BaseHTTPRequestHandler):
             self.server.arquivo_primeiro_acesso.unlink(missing_ok=True)
 
     def r_eu(self, u, c, q):
-        return 200, {"nome": u.nome, "papeis": sorted(u.papeis), "guia_visto": self.s.guia_visto(u)}
+        return 200, {"nome": u.nome, "papeis": sorted(u.papeis), "guia_visto": self.s.guia_visto(u),
+                     "segundo_fator": self.s.fator.ativo(u.id), "precisa_2fa": self.s.precisa_2fa(u)}
+
+    def r_entrar(self, u, c, q):
+        try:
+            return 200, self.s.entrar(self._token(), c.get("codigo"))
+        except CodigoInvalido:
+            raise
+        except Negado as e:
+            raise ErroHttp(401, str(e)) from None
+
+    def r_sair(self, u, c, q):
+        return 200, self.s.sair(self._token())
+
+    def r_fator(self, u, c, q):
+        return 200, self.s.situacao_fator(u)
+
+    def r_fator_iniciar(self, u, c, q):
+        return 200, self.s.iniciar_fator(u, c.get("codigo"))
+
+    def r_fator_confirmar(self, u, c, q):
+        return 200, self.s.confirmar_fator(u, c.get("codigo"))
+
+    def r_fator_codigos(self, u, c, q):
+        return 200, self.s.novos_codigos(u, c.get("codigo"))
+
+    def r_fator_desativar(self, u, c, q):
+        return 200, self.s.desativar_fator(u, c.get("codigo"))
+
+    def r_fator_zerar(self, u, c, q, nome):
+        return 200, self.s.zerar_fator(u, nome)
 
     def r_marcar_guia(self, u, c, q):
         return 200, self.s.marcar_guia_visto(u)

@@ -1,7 +1,11 @@
-"""Análise de código numa pasta local: Gitleaks (segredos) e Trivy (dependências vulneráveis, configuração e segredos).
+"""Análise de código numa pasta local: Gitleaks (segredos), Trivy (dependências vulneráveis, configuração e segredos) e
+Semgrep (padrões inseguros no código, SAST).
 
-Pedido do adm de 15/12/2026 ("utilize como ferramenta do app"). As duas já estavam instaladas e fixadas no computador
-(pasta de ferramentas de segurança); nada é baixado.
+Pedido do adm de 15/12/2026 ("utilize como ferramenta do app"). Gitleaks e Trivy já estavam instalados e fixados no
+computador (pasta de ferramentas de segurança). O Semgrep entrou com o ok do adm de 16/12/2026 ("Instalo o Semgrep (pelo
+pip, versão fixa) … sim"): a versão 1.182.1 já estava no ambiente do pip usado pela varredura do Rêmora, e os pacotes de
+regras foram baixados UMA vez para a pasta de ferramentas (fora do git: a licença das regras não deixa redistribuir).
+Nada é baixado ao rodar.
 
 Defesas (docs/05_seguranca_ameacas_testes.md, A22 a A26; revisão de segurança de 16/12/2026):
 - **Binário fixo:** caminho conhecido e sha256 fixado aqui, por sistema. Outro arquivo no lugar = não roda.
@@ -52,6 +56,7 @@ class Binario:
     sha256: dict             # sistema -> sha256 do executável
     finalidade: str
     risco: str
+    instalacao: str = ""     # "" = executável solto na pasta de ferramentas; "pip" = pacote do pip (ver pasta_semgrep)
 
 
 # sha256 dos executáveis instalados (conferidos com os checksums oficiais quando foram instalados)
@@ -63,8 +68,23 @@ BINARIOS: dict[str, Binario] = {
                      {"win32-amd64": "94618922c9eb324d7099bf217b01504bfc1f87a0d46d6008cb24ec89b1d1a4bb"},
                      "dependências com vulnerabilidade conhecida, configuração insegura (Dockerfile, IaC) e segredos",
                      "R0"),
+    # pacote do pip: o sha256 fixado é o da INSTALAÇÃO (o semgrep.exe, o pyvenv.cfg e todo o pacote semgrep, com o
+    # semgrep-core.exe): ver _sha256_instalacao. As dependências do pacote (click, rich…) não entram: quem consegue
+    # escrever nelas já roda programa como o usuário.
+    "semgrep": Binario("semgrep", "Semgrep", "1.182.1", "Scripts/semgrep.exe",
+                       {"win32-amd64": "d730b278e3ef297f40bda30c5d949c440eeaa6043a4e21785d854faed43d0189"},
+                       "padrões inseguros no código (injeção, desserialização, criptografia fraca…), com regras locais",
+                       "R0", instalacao="pip"),
 }
 FERRAMENTAS_CODIGO = frozenset(BINARIOS)
+
+# regras do Semgrep, baixadas uma vez do registro público (semgrep.dev/c/p/<pacote>) em 16/12/2026; sha256 fixado
+PASTA_REGRAS_SEMGREP = "semgrep-regras-2026-12-16"
+REGRAS_SEMGREP = {
+    "python.yml": "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76",
+    "javascript.yml": "745b13761f38588a36695be1da76b251369d4f6f61c22122a21e4386eae46b90",   # vale para TypeScript
+    "owasp-top-ten.yml": "db84daca6b4e14aac73db192bed82a093026feafb7f7c8b25c92c1354aeb072a",
+}
 
 
 def sistema() -> str:
@@ -74,6 +94,54 @@ def sistema() -> str:
 
 def pasta_ferramentas() -> Path:
     return Path(os.environ.get("SENTINELSCOPE_PASTA_FERRAMENTAS") or Path.home() / ".ferramentas-seguranca")
+
+
+def pasta_semgrep() -> Path:
+    """O ambiente do pip com o Semgrep (o mesmo da varredura do Rêmora)."""
+    return Path(os.environ.get("SENTINELSCOPE_SEMGREP") or Path.home() / ".venvs" / "semgrep")
+
+
+def _local(b: "Binario") -> Path:
+    return (pasta_semgrep() if b.instalacao == "pip" else pasta_ferramentas()) / b.relativo
+
+
+def _arquivos_instalacao(raiz: Path) -> list[Path]:
+    pacote = raiz / "Lib" / "site-packages" / "semgrep"
+    if not pacote.is_dir():
+        pacote = next((p for p in (raiz / "lib").glob("python3*/site-packages/semgrep") if p.is_dir()), pacote)
+    dentro = [p for p in pacote.rglob("*") if p.is_file() and "__pycache__" not in p.relative_to(raiz).parts]
+    return sorted([raiz / "pyvenv.cfg", raiz / "Scripts" / "semgrep.exe", *dentro],
+                  key=lambda p: p.relative_to(raiz).as_posix())
+
+
+def _sha256_instalacao(raiz: Path) -> str:
+    """Um sha256 da instalação inteira: o caminho e o sha256 de cada arquivo, em ordem (falta de arquivo = outro valor)."""
+    h = hashlib.sha256()
+    for p in _arquivos_instalacao(raiz):
+        h.update(p.relative_to(raiz).as_posix().encode("utf-8") + b"\0" + _sha256(p).encode("ascii") + b"\n")
+    return h.hexdigest()
+
+
+def _assinatura_instalacao(raiz: Path) -> tuple:
+    """Para o cache da lista da interface: quantos arquivos, tamanho e a data mais nova (sem ler o conteúdo)."""
+    arquivos = _arquivos_instalacao(raiz)
+    infos = [p.stat() for p in arquivos]
+    return (str(raiz), len(arquivos), sum(i.st_size for i in infos), max((i.st_mtime_ns for i in infos), default=0))
+
+
+def regras_semgrep() -> dict[str, bytes]:
+    """As regras conferidas (nome -> conteúdo). Faltando ou trocada: FerramentaIndisponivel."""
+    pasta = pasta_ferramentas() / PASTA_REGRAS_SEMGREP
+    saida = {}
+    for nome, esperado in REGRAS_SEMGREP.items():
+        try:
+            dados = (pasta / nome).read_bytes()
+        except OSError:
+            raise FerramentaIndisponivel(f"Semgrep: faltam as regras locais ({PASTA_REGRAS_SEMGREP}/{nome})") from None
+        if hashlib.sha256(dados).hexdigest() != esperado:
+            raise FerramentaIndisponivel(f"Semgrep: a regra {nome} não é a fixada (sha256 diferente); não roda")
+        saida[nome] = dados
+    return saida
 
 
 def _sha256(arquivo: Path) -> str:
@@ -96,18 +164,27 @@ def conferir(id_ferramenta: str, *, usar_cache: bool = False) -> Path:
     esperado = b.sha256.get(sistema())
     if not esperado:
         raise FerramentaIndisponivel(f"{b.nome} {b.versao}: sem sha256 fixado para este sistema ({sistema()})")
-    exe = pasta_ferramentas() / b.relativo
+    exe = _local(b)
     try:
         info = exe.stat()
+        if b.instalacao == "pip":
+            raiz = pasta_semgrep()
+            chave = _assinatura_instalacao(raiz)
+        else:
+            chave = (str(exe), info.st_size, info.st_mtime_ns)
     except OSError:
         raise FerramentaIndisponivel(f"{b.nome} {b.versao} não está instalado em {exe}") from None
-    chave = (str(exe), info.st_size, info.st_mtime_ns)
     real = _conferidos.get(chave) if usar_cache else None
     if real is None:
-        real = _sha256(exe)
+        try:
+            real = _sha256_instalacao(raiz) if b.instalacao == "pip" else _sha256(exe)
+        except OSError:
+            raise FerramentaIndisponivel(f"{b.nome} {b.versao}: não deu para ler a instalação") from None
         _conferidos[chave] = real
     if real != esperado:
         raise FerramentaIndisponivel(f"{b.nome}: o executável não é o fixado (sha256 diferente); não roda")
+    if id_ferramenta == "semgrep":
+        regras_semgrep()
     return exe
 
 
@@ -142,6 +219,27 @@ def _executavel_travado(id_ferramenta: str):
     b = BINARIOS[id_ferramenta]
     esperado = b.sha256.get(sistema())
     exe = conferir(id_ferramenta, usar_cache=True)  # caminho, existência e sistema com hash fixado
+    if b.instalacao == "pip":
+        # o lançador e o motor (semgrep-core.exe) ficam travados contra troca; a instalação é conferida de novo, sem
+        # cache, já com os dois travados
+        motor = next((p for p in _arquivos_instalacao(pasta_semgrep()) if p.name in ("semgrep-core.exe", "semgrep-core")),
+                     None)
+        if motor is None:
+            raise FerramentaIndisponivel("Semgrep: o motor (semgrep-core) não está na instalação; não roda")
+        try:
+            travas = [_abrir_sem_escrita(exe), _abrir_sem_escrita(motor)]
+            for t in travas:
+                t.__enter__()
+        except OSError:
+            raise FerramentaIndisponivel(f"{b.nome}: não deu para abrir a instalação travada; não roda") from None
+        try:
+            if _sha256_instalacao(pasta_semgrep()) != esperado:
+                raise FerramentaIndisponivel(f"{b.nome}: a instalação não é a fixada (sha256 diferente); não roda")
+            yield exe
+        finally:
+            for t in reversed(travas):
+                t.__exit__(None, None, None)
+        return
     try:
         trava = _abrir_sem_escrita(exe)
         f = trava.__enter__()
@@ -295,6 +393,14 @@ def argumentos(id_ferramenta: str, exe: Path, pasta: Path, saida: Path, tempo_li
                 # exceções só da pasta de trabalho (vazia): o .trivyignore da pasta analisada não vale
                 "--ignorefile", str(saida.parent / ".trivyignore"),
                 "--timeout", f"{tempo_limite_s}s", str(pasta)]
+    if id_ferramenta == "semgrep":
+        # regras só as cópias conferidas na pasta de trabalho; sem métricas, sem checar versão, sem a nuvem; o
+        # .gitignore/.semgrepignore e os comentários "nosemgrep" da pasta analisada NÃO valem
+        regras = sorted((saida.parent / "regras").glob("*.yml"))
+        return [str(exe), "scan", *[a for r in regras for a in ("--config", str(r))], "--metrics=off",
+                "--disable-version-check", "--oss-only", "--no-git-ignore", "--x-ignore-semgrepignore-files",
+                "--disable-nosem", "--json", "--output", str(saida), "--quiet", "--jobs", "2",
+                "--timeout", "30", "--max-target-bytes", "1000000", str(pasta)]
     raise FerramentaIndisponivel(f"ferramenta de código desconhecida: {id_ferramenta}")
 
 
@@ -304,7 +410,9 @@ def ambiente(trabalho: Path, proxy: str = PROXY_MORTO) -> dict:
            "USERPROFILE": str(trabalho), "XDG_CONFIG_HOME": str(trabalho), "XDG_CACHE_HOME": str(trabalho),
            "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy, "http_proxy": proxy,
            "https_proxy": proxy, "all_proxy": proxy, "NO_PROXY": "", "no_proxy": "",
-           "GITLEAKS_CONFIG": "", "GITLEAKS_CONFIG_TOML": "", "TRIVY_INSECURE": "false"}
+           "GITLEAKS_CONFIG": "", "GITLEAKS_CONFIG_TOML": "", "TRIVY_INSECURE": "false",
+           "LOCALAPPDATA": str(trabalho), "APPDATA": str(trabalho),
+           "SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0", "SEMGREP_RULES": ""}
     if os.name == "nt":
         raiz = os.environ.get("SystemRoot", r"C:\Windows")
         amb |= {"SystemRoot": raiz, "WINDIR": raiz, "PATH": str(Path(raiz) / "System32")}
@@ -338,6 +446,10 @@ def rodar(id_ferramenta: str, pasta: Path, *, tempo_limite_s: float, parar=lambd
         erro_arq = trabalho / "erro.txt"
         if id_ferramenta == "gitleaks":
             (trabalho / CONFIG_GITLEAKS).write_text(TOML_GITLEAKS, encoding="utf-8")
+        elif id_ferramenta == "semgrep":  # cópia das regras conferidas: trocar o original no meio não muda nada
+            (trabalho / "regras").mkdir()
+            for nome, dados in regras_semgrep().items():
+                (trabalho / "regras" / nome).write_bytes(dados)
         else:  # o Trivy exige que o --ignorefile exista: vazio, sem exceção nenhuma
             (trabalho / ".trivyignore").write_bytes(b"")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -417,6 +529,47 @@ def achados_gitleaks(relatorio, pasta: Path) -> list[Achado]:
                        "arquivos da pasta; o histórico do git não é lido nesta etapa.",
             # sem o Match: com regra de secretGroup própria ele pode trazer o segredo inteiro (só regra e lugar)
             evidencia=f"regra {regra} em {local}",
+            por_url=True))
+    return saida
+
+
+SEVERIDADE_SEMGREP = {"ERROR": "alta", "WARNING": "media", "INFO": "baixa"}
+CONFIANCA_SEMGREP = {"HIGH": "alta", "MEDIUM": "media", "LOW": "baixa"}
+
+
+def achados_semgrep(relatorio, pasta: Path) -> list[Achado]:
+    """Só regra, lugar, mensagem e as referências da regra: o trecho do código nunca é guardado."""
+    if relatorio is None:
+        return []
+    if not isinstance(relatorio, dict) or not isinstance(relatorio.get("results", []), list):
+        raise RuntimeError("relatório do semgrep fora do formato esperado (objeto com results)")
+    saida = []
+    for r in relatorio.get("results", [])[:MAX_ACHADOS_POR_PASTA]:
+        if not isinstance(r, dict):
+            continue
+        regra = _curto(r.get("check_id"), 160) or "desconhecida"
+        inicio = r.get("start") if isinstance(r.get("start"), dict) else {}
+        local = f"{_relativo(r.get('path', ''), pasta)}:{int(inicio.get('line') or 0)}"
+        extra = r.get("extra") if isinstance(r.get("extra"), dict) else {}
+        meta = extra.get("metadata") if isinstance(extra.get("metadata"), dict) else {}
+        cwe = meta.get("cwe")
+        cwe = ", ".join(_curto(c, 120) for c in (cwe if isinstance(cwe, list) else [cwe]) if c)[:240]
+        refs = meta.get("references")
+        refs = [_curto(x, 200) for x in (refs if isinstance(refs, list) else []) if isinstance(x, str)][:3]
+        saida.append(Achado(
+            regra_id=f"semgrep/{regra}", titulo=f"Padrão inseguro no código ({regra.rsplit('.', 1)[-1]})",
+            severidade=SEVERIDADE_SEMGREP.get(str(extra.get("severity", "")).upper(), "informativa"),
+            confianca=CONFIANCA_SEMGREP.get(str(meta.get("confidence", "")).upper(), "media"),
+            ativo=str(pasta), local=local,
+            descricao=_curto(extra.get("message"), 600) or "Trecho que casa com uma regra de segurança.",
+            impacto=(f"Classe da falha: {cwe}." if cwe else "Depende de como o trecho é usado.")
+                    + " Se a entrada vier de fora (usuário, rede, arquivo), pode virar vulnerabilidade.",
+            recomendacao="Leia o trecho apontado e confirme se a entrada pode vir de fora; corrija como a regra indica"
+                         + (f" (referências: {'; '.join(refs)})" if refs else "") + ".",
+            limitacoes="Análise estática por padrão: pode ser falso positivo (entrada que nunca vem de fora) e não vê "
+                       f"tudo. Regras locais de {PASTA_REGRAS_SEMGREP[-10:]} (python, javascript/typescript, "
+                       "owasp-top-ten); os comentários nosemgrep, o .semgrepignore e o .gitignore da pasta não valem.",
+            evidencia=f"regra {regra} em {local}" + (f"; {cwe}" if cwe else ""),
             por_url=True))
     return saida
 
@@ -507,7 +660,8 @@ def avisos_da_pasta(id_ferramenta: str, pasta: Path) -> list[Achado]:
             "Leia o .gitleaksignore e confirme que cada linha é falso positivo de verdade; para ver tudo, analise uma "
             "cópia da pasta sem esse arquivo.",
             f".gitleaksignore na raiz, com {n} linha(s) de exceção"))
-    nao_aplicados = {"gitleaks": (".gitleaks.toml",), "trivy": (".trivyignore", "trivy.yaml")}
+    nao_aplicados = {"gitleaks": (".gitleaks.toml",), "trivy": (".trivyignore", "trivy.yaml"),
+                     "semgrep": (".semgrepignore",)}
     for nome in nao_aplicados.get(id_ferramenta, ()):
         if (pasta / nome).is_file():
             saida.append(aviso(
@@ -591,6 +745,8 @@ class AnaliseCodigo:
         res.requisicoes += 1
         if self.ferramenta == "gitleaks":
             novos = achados_gitleaks(feito.relatorio, pasta)
+        elif self.ferramenta == "semgrep":
+            novos = achados_semgrep(feito.relatorio, pasta)
         else:
             novos = achados_trivy(feito.relatorio, pasta, data_base_trivy())
         novos += avisos_da_pasta(self.ferramenta, pasta)

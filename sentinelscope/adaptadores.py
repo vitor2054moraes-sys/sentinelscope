@@ -54,10 +54,10 @@ CATALOGO: tuple[FichaFerramenta, ...] = (
     FichaFerramenta("nuclei", "ProjectDiscovery Nuclei", "verificações por templates", "R1-R3",
                     f"falta curadoria dos templates e prova de que os intrusivos ficam de fora; {_SEM_INSTALACAO}"),
     FichaFerramenta("zap", "OWASP ZAP", "spider e scanner passivo/ativo", "R1-R3",
-                    "não instalado; o Java deste computador é o 8, e o ZAP atual pede um mais novo (conferir a "
-                    "versão mínima na documentação oficial). Instalar pede o ok do adm. O scanner ativo envia "
-                    "entradas de ataque: só depois do portão de testes ativos; antes disso, no máximo spider e "
-                    "passivo contra o laboratório"),
+                    "instalado em 16/12/2026 com o ok do adm (ZAP 2.17.1 e Java Temurin 21.0.13.1, sha256 "
+                    "conferido), ainda sem ligação com o app: falta provar em teste que só o spider e o passivo "
+                    "rodam, só contra o laboratório e sem rede para fora. O scanner ativo envia entradas de ataque: "
+                    "só depois do portão de testes ativos"),
     FichaFerramenta("ffuf", "ffuf", "descoberta controlada de conteúdo e parâmetros", "R2",
                     f"volume alto por natureza; nunca em login (brute force é proibido); {_SEM_INSTALACAO}"),
     FichaFerramenta("testssl", "testssl.sh", "avaliação de TLS/SSL", "R2",
@@ -66,13 +66,10 @@ CATALOGO: tuple[FichaFerramenta, ...] = (
                     f"varredura de portas exige autorização expressa no projeto; {_SEM_INSTALACAO}"),
     FichaFerramenta("nmap", "Nmap", "portas, só com autorização expressa", "R3",
                     f"varredura de portas exige autorização expressa no projeto; {_SEM_INSTALACAO}"),
-    FichaFerramenta("semgrep", "Semgrep", "análise estática do código (SAST)", "R0",
-                    "não instalado; instalar (pacote do Python, versão fixada com 2+ semanas) pede o ok do adm. Só "
-                    "com regras locais e métricas desligadas: a configuração automática baixa regras da internet",
-                    tipo="codigo"),
     FichaFerramenta("mobsf", "MobSF", "análise de app de celular (APK, IPA)", "R0",
-                    "não instalado; o caminho oficial usa Docker, que não existe neste computador, e não há app de "
-                    "celular no escopo. Instalar pede o ok do adm", tipo="codigo"),
+                    "não instalado: o caminho oficial usa Docker, e este computador não tem Docker nem WSL (instalar "
+                    "pede administrador e reinício, que o adm faz). Também não há app de celular no escopo",
+                    tipo="codigo"),
 )
 
 

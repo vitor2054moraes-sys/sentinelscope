@@ -1,4 +1,4 @@
-"""Análise de código (Gitleaks e Trivy): binário fixado, sem rede, segredo não vaza, achados normalizados.
+"""Análise de código (Gitleaks, Trivy e Semgrep): binário fixado, sem rede, segredo não vaza, achados normalizados.
 
 Os testes "de verdade" só rodam onde os executáveis fixados estão instalados (no CI eles não existem: pulam). As
 amostras com segredo e dependência vulnerável são geradas na hora, numa pasta temporária: nada disso fica no git.
@@ -39,6 +39,19 @@ def trivy(pasta):
     ]}
 
 
+def semgrep(pasta):
+    return {"version": "1.182.1", "errors": [], "results": [
+        {"check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+         "path": str(pasta / "app" / "a.py"), "start": {"line": 3, "col": 5}, "end": {"line": 3, "col": 40},
+         "extra": {"message": "Found 'subprocess' function with 'shell=True'. password=xq7-nao-sai",
+                   "severity": "ERROR", "lines": "requires login",
+                   "metadata": {"cwe": ["CWE-78: OS Command Injection"], "confidence": "MEDIUM",
+                                "references": ["https://docs.python.org/3/library/subprocess.html"]}}},
+        {"check_id": "x.y.estranha", "path": "C:/outro/b.js", "start": {"line": 1},
+         "extra": {"message": "m", "severity": "RARA", "metadata": {"cwe": "CWE-1"}}},
+    ]}
+
+
 class TestNormalizar(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -53,6 +66,18 @@ class TestNormalizar(unittest.TestCase):
         self.assertTrue(a.por_url)
         self.assertNotIn(str(self.pasta), a.local, "local relativo à pasta")
         self.assertEqual(codigo.achados_gitleaks(None, self.pasta), [])
+
+    def test_semgrep(self):
+        a, b = codigo.achados_semgrep(semgrep(self.pasta), self.pasta)
+        self.assertEqual((a.regra_id.rsplit(".", 1)[-1], a.severidade, a.confianca, a.local),
+                         ("subprocess-shell-true", "alta", "media", "app/a.py:3"))
+        self.assertIn("CWE-78", a.evidencia)
+        self.assertNotIn("xq7-nao-sai", a.descricao, "a mensagem passa pela redação")
+        self.assertNotIn("requires login", " ".join(str(v) for v in a.__dict__.values()))
+        self.assertEqual((b.severidade, b.local), ("informativa", "b.js:1"))
+        self.assertEqual(codigo.achados_semgrep(None, self.pasta), [])
+        with self.assertRaises(RuntimeError):
+            codigo.achados_semgrep([1, 2], self.pasta)
 
     def test_caminho_de_fora_vira_so_o_nome(self):
         [a] = codigo.achados_gitleaks([dict(GITLEAKS[0], File="C:/outro/lugar/segredo.env")], self.pasta)
@@ -225,6 +250,45 @@ class TestBinarioFixado(unittest.TestCase):
         with self.assertRaises(FerramentaIndisponivel):
             codigo.conferir("nuclei")
 
+    def test_semgrep_instalacao_e_regras_fixadas(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"SENTINELSCOPE_SEMGREP": d,
+                                                                               "SENTINELSCOPE_PASTA_FERRAMENTAS": d}), \
+                mock.patch.object(codigo, "sistema", return_value="win32-amd64"):
+            with self.assertRaisesRegex(FerramentaIndisponivel, "não está instalado"):
+                codigo.conferir("semgrep")
+            raiz = Path(d)
+            (raiz / "Scripts").mkdir()
+            (raiz / "Scripts" / "semgrep.exe").write_bytes(b"lancador")
+            (raiz / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+            pacote = raiz / "Lib" / "site-packages" / "semgrep" / "bin"
+            pacote.mkdir(parents=True)
+            (pacote / "semgrep-core.exe").write_bytes(b"motor")
+            valor = codigo._sha256_instalacao(raiz)
+            regras = raiz / codigo.PASTA_REGRAS_SEMGREP
+            regras.mkdir()
+            conteudo = {n: f"rules: [] # {n}\n".encode() for n in codigo.REGRAS_SEMGREP}
+            for n, c in conteudo.items():
+                (regras / n).write_bytes(c)
+            fixado = {n: __import__("hashlib").sha256(c).hexdigest() for n, c in conteudo.items()}
+            b = codigo.BINARIOS["semgrep"]
+            falso = codigo.Binario(b.id, b.nome, b.versao, b.relativo, {"win32-amd64": valor}, b.finalidade, b.risco,
+                                   instalacao="pip")
+            with mock.patch.dict(codigo.BINARIOS, {"semgrep": falso}), mock.patch.object(codigo, "REGRAS_SEMGREP", fixado):
+                self.assertEqual(codigo.conferir("semgrep"), raiz / "Scripts" / "semgrep.exe")
+                (pacote / "extra.py").write_text("import os\n", encoding="utf-8")   # arquivo novo no pacote
+                with self.assertRaisesRegex(FerramentaIndisponivel, "sha256 diferente"):
+                    codigo.conferir("semgrep")
+                (pacote / "extra.py").unlink()
+                (pacote / "__pycache__").mkdir()
+                (pacote / "__pycache__" / "x.pyc").write_bytes(b"cache")       # o cache do Python não conta
+                codigo.conferir("semgrep")
+                (regras / "python.yml").write_bytes(b"rules: [] # trocada\n")
+                with self.assertRaisesRegex(FerramentaIndisponivel, "regra python.yml não é a fixada"):
+                    codigo.conferir("semgrep")
+                (regras / "python.yml").unlink()
+                with self.assertRaisesRegex(FerramentaIndisponivel, "faltam as regras"):
+                    codigo.conferir("semgrep")
+
     def test_argumentos_sem_rede_e_sem_shell(self):
         p = Path("/pasta")
         t = codigo.argumentos("trivy", Path("trivy"), p, Path("s.json"), 60)
@@ -240,11 +304,25 @@ class TestBinarioFixado(unittest.TestCase):
         self.assertIn("--ignore-gitleaks-allow", g)
         t = codigo.argumentos("trivy", Path("trivy"), p, trabalho / "s.json", 60)
         self.assertEqual(Path(t[t.index("--ignorefile") + 1]).parent, trabalho)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "regras").mkdir()
+            (Path(d) / "regras" / "python.yml").write_text("rules: []\n", encoding="utf-8")
+            sg = codigo.argumentos("semgrep", Path("semgrep"), p, Path(d) / "s.json", 60)
+        for flag in ("--metrics=off", "--disable-version-check", "--oss-only", "--no-git-ignore",
+                     "--x-ignore-semgrepignore-files", "--disable-nosem"):
+            self.assertIn(flag, sg)
+        configs = [sg[i + 1] for i, x in enumerate(sg) if x == "--config"]
+        self.assertEqual([Path(c).parent.name for c in configs], ["regras"], "só as regras copiadas para o trabalho")
+        self.assertNotIn("auto", configs)
+        self.assertTrue(all(isinstance(x, str) for x in sg))
         self.assertTrue(all(isinstance(x, str) for x in t + g), "lista de argumentos, nunca texto para shell")
 
     def test_ambiente_minimo(self):
-        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "nao-passa", "GITLEAKS_CONFIG": "/outra/regra.toml"}):
+        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "nao-passa", "GITLEAKS_CONFIG": "/outra/regra.toml",
+                                          "SEMGREP_APP_TOKEN": "nao-passa"}):
             amb = codigo.ambiente(Path("/trabalho"))
+        self.assertNotIn("SEMGREP_APP_TOKEN", amb)
+        self.assertEqual((amb["SEMGREP_SEND_METRICS"], amb["SEMGREP_ENABLE_VERSION_CHECK"]), ("off", "0"))
         self.assertNotIn("NVIDIA_API_KEY", amb)
         self.assertEqual(amb["GITLEAKS_CONFIG"], "", "regra de fora não entra pelo ambiente")
         self.assertEqual(amb["HTTPS_PROXY"], codigo.PROXY_MORTO)
@@ -428,9 +506,56 @@ class TestPeloServico(unittest.TestCase):
 
     def test_ferramenta_web_continua_desligada(self):
         from sentinelscope.erros import Negado
-        for f in ("zap", "semgrep", "mobsf"):
+        for f in ("zap", "mobsf"):
             with self.subTest(f), self.assertRaises(Negado):
                 self.pedir(f, [str(self.dentro)])
+
+
+def _semgrep_instalado() -> bool:
+    try:
+        codigo.conferir("semgrep", usar_cache=True)
+        return True
+    except FerramentaIndisponivel:
+        return False
+
+
+@unittest.skipUnless(_semgrep_instalado(), "o Semgrep fixado (e as regras) não está instalado aqui")
+class TestSemgrepDeVerdade(unittest.TestCase):
+    def test_acha_sem_rede_e_a_pasta_nao_esconde(self):
+        """.semgrepignore e "nosemgrep" na pasta analisada não escondem o achado; um "proxy" de mentira em 127.0.0.1
+        conta conexões (métricas, versão, registro de regras)."""
+        with tempfile.TemporaryDirectory() as d:
+            pasta = Path(d).resolve()
+            (pasta / "a.py").write_text("import subprocess\n\ndef f(x):\n    subprocess.call(x, shell=True)  # nosemgrep\n",
+                                        encoding="utf-8")
+            (pasta / ".semgrepignore").write_text("a.py\n", encoding="utf-8")
+            srv = socket.socket()
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(8)
+            srv.settimeout(0.2)
+            conexoes, fim = [], threading.Event()
+
+            def ouvir():
+                while not fim.is_set():
+                    try:
+                        c, _ = srv.accept()
+                        conexoes.append(1)
+                        c.close()
+                    except OSError:
+                        pass
+            t = threading.Thread(target=ouvir, daemon=True)
+            t.start()
+            try:
+                r = codigo.rodar("semgrep", pasta, tempo_limite_s=300, proxy=f"http://127.0.0.1:{srv.getsockname()[1]}")
+            finally:
+                fim.set()
+                t.join(2)
+                srv.close()
+            achados = codigo.achados_semgrep(r.relatorio, pasta)
+            self.assertIn("a.py:4", {a.local for a in achados if a.regra_id.endswith("subprocess-shell-true")})
+            self.assertEqual(conexoes, [], "o Semgrep tentou rede")
+            avisos = codigo.avisos_da_pasta("semgrep", pasta)
+            self.assertEqual([a.local for a in avisos], [".semgrepignore"])
 
 
 if __name__ == "__main__":

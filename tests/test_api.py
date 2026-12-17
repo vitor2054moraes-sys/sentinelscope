@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from apoio import ResolvedorSimulado
+from apoio import ResolvedorSimulado, sessao_com_fator
 
 from laboratorio.servidor_lab import Laboratorio
 from sentinelscope.api import ApiLocal, servir_em_thread
@@ -30,6 +30,9 @@ class Base(unittest.TestCase):
         cls.tokens = {n: cls.srv.criar_usuario(n, papeis, por_sistema=True)[1]
                       for n, papeis in (("admin", ["admin"]), ("aprovadora", ["aprovador"]),
                                         ("operador", ["operador"]), ("leitor", ["leitor"]))}
+        # o admin tem o segundo fator obrigatório: usa a sessão aberta com ele (sessão 02)
+        cls.tokens["admin_sem_sessao"] = cls.tokens["admin"]
+        cls.tokens["admin"] = sessao_com_fator(cls.srv, cls.srv.usuario_por_nome("admin"))
         cls.api = ApiLocal(cls.srv, porta=0, pasta_interface=pasta)
         cls.thread = servir_em_thread(cls.api)
         cls.host = f"127.0.0.1:{cls.api.porta}"

@@ -206,3 +206,10 @@ dialog h2 { margin-top: 0; }
 .lista-pendentes li { background: var(--superficie-2); border: 1px solid var(--borda); border-radius: 6px; padding: 8px 12px; }
 .lista-pendentes li p { margin: 0 0 6px; }
 .rodape-menu p { margin: 8px 0 0; }
+
+/* segundo fator (sessão 02) */
+.qr-fator { display: block; margin: 8px 0; background: #fff; border-radius: var(--raio); }
+.passos-fator { padding-left: 20px; }
+.passos-fator li + li { margin-top: 8px; }
+.codigos-recuperacao { display: grid; grid-template-columns: repeat(auto-fill, minmax(31ch, 1fr)); gap: 4px 24px; padding-left: 24px; }
+.codigos-recuperacao li { white-space: nowrap; }

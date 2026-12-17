@@ -53,10 +53,10 @@ class TestInterface(unittest.TestCase):
         usados = set(re.findall(r'\$\("#([A-Za-z][\w-]*)', self.ler("app.js")))
         self.assertEqual(usados - ids, set())
 
-    def test_analise_de_codigo_na_tela(self):  # escopo do tipo pasta, perfis Gitleaks/Trivy e a ferramenta no pedido
+    def test_analise_de_codigo_na_tela(self):  # escopo do tipo pasta, perfis Gitleaks/Trivy/Semgrep e a ferramenta no pedido
         html, js = self.ler("index.html"), self.ler("app.js")
         self.assertIn('<option value="pasta">', html)
-        for f in ("gitleaks", "trivy"):
+        for f in ("gitleaks", "trivy", "semgrep"):
             self.assertRegex(html, rf'<input type="radio" name="perfil" value="{f}" id="w-perfil-{f}">')
         self.assertIn("ferramenta: perfilEscolhido()", js)
         self.assertIn("ehUrl(alvo) ? { url: alvo } : { pasta: alvo }", js)

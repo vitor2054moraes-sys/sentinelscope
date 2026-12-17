@@ -52,6 +52,21 @@ def _usuario(args) -> int:
     return 0
 
 
+def _zerar_fator(args) -> int:
+    """Perdeu o celular e os códigos, e não há outro admin com acesso: só quem está NESTE computador (dono da pasta
+    de dados) tira o segundo fator. No próximo acesso, o admin entra com o token e cadastra de novo."""
+    srv = Servico(Banco(_banco(args)))
+    try:
+        r = srv.zerar_fator(None, args.nome, por_sistema=True)
+    except LookupError as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return 1
+    finally:
+        srv.banco.fechar()
+    print(f"Segundo fator de {r['nome']} {'zerado' if r['havia'] else 'não estava ativo'}; as sessões dele caíram.")
+    return 0
+
+
 def _api(args) -> int:
     from .api import ApiLocal
     banco = _banco(args)
@@ -351,13 +366,15 @@ def main(argv=None) -> int:
     u = sub.add_parser("usuario", help="cria usuário e mostra o token uma vez")
     u.add_argument("nome")
     u.add_argument("--papel", action="append", choices=PAPEIS, required=True)
+    z = sub.add_parser("zerar-segundo-fator", help="tira o segundo fator de um usuário (perdeu o celular e os códigos)")
+    z.add_argument("nome")
     a = sub.add_parser("api", help="sobe a API e a interface em 127.0.0.1")
     a.add_argument("--porta", type=int, default=PORTA_APP)
     sub.add_parser("auditoria", help="confere a cadeia de hash da trilha")
     sub.add_parser("demo", help="fluxo inteiro contra o laboratório local (banco em memória)")
     args = ap.parse_args(argv)
     try:
-        comandos = {"app": _app, "usuario": _usuario, "api": _api, "auditoria": _auditoria, "demo": _demo}
+        comandos = {"app": _app, "usuario": _usuario, "zerar-segundo-fator": _zerar_fator, "api": _api, "auditoria": _auditoria, "demo": _demo}
         return comandos[args.comando](args)
     except (Negado, ValueError, OSError, RuntimeError) as e:  # recusa, dado inválido, porta ocupada: mensagem, sem rastreamento
         print(f"erro: {e}", file=sys.stderr)

@@ -137,3 +137,15 @@ class FabricaFalsa:
                 pass
 
         return _Conexao()
+
+
+def codigo_agora(srv, segredo: str) -> str:
+    """O código do aplicativo autenticador no relógio do serviço (o dos testes pode estar parado)."""
+    from sentinelscope import totp
+    return totp.Totp("SentinelScope").codigo(segredo, int(srv.agora().timestamp() // 30))
+
+
+def sessao_com_fator(srv, usuario) -> str:
+    """Cadastra o segundo fator do usuário e devolve o token de SESSÃO (o admin sem 2º fator fica em pendência na API)."""
+    cadastro = srv.iniciar_fator(usuario)
+    return srv.confirmar_fator(usuario, codigo_agora(srv, cadastro["segredo"]))["token_sessao"]

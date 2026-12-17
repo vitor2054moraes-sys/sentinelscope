@@ -48,6 +48,36 @@ O que cada papel pode fazer está em `docs/05_seguranca_ameacas_testes.md` (seç
 Só preferência da interface: não dá nem tira permissão. Banco antigo ganha a tabela ao abrir (vazia: o guia aparece
 uma vez para cada usuário).
 
+### segundo_fator [E1]
+| Coluna | Tipo | Regra |
+|---|---|---|
+| usuario_id | inteiro → usuarios, chave | |
+| semente | texto | a semente do aplicativo, cifrada pelo cofre (DPAPI no Windows) e amarrada ao usuário; vazio = desligado |
+| pendente | texto | cadastro começado e ainda sem o código certo (mesma cifra) |
+| ultimo_passo | inteiro | o passo de 30 s aceito por último: o mesmo código, ou um anterior, não vale de novo |
+| erros, bloqueado_ate | inteiro, texto (UTC) | 5 códigos errados seguidos travam por 15 minutos; o acerto zera |
+| ativo_em | texto (UTC) | |
+
+### codigos_recuperacao [E1]
+| Coluna | Tipo | Regra |
+|---|---|---|
+| codigo_hmac | texto, chave | HMAC-SHA256 de `id:código` com a chave `segredos_app.recuperacao`; o código em claro nunca é gravado |
+| usuario_id | inteiro → usuarios | 10 por usuário; ativar, trocar de celular ou gerar novos troca todos |
+| usado_em | texto (UTC) | uso único: `UPDATE … WHERE usado_em IS NULL` |
+
+### sessoes [E1]
+| Coluna | Tipo | Regra |
+|---|---|---|
+| token_hash | texto, chave | SHA-256 do token de sessão (`s1.` + 256 bits) |
+| usuario_id | inteiro → usuarios | usuário desativado: as sessões caem |
+| criada_em, expira_em, ultimo_uso | texto (UTC) | vence em 8 horas; cai com 30 minutos sem uso |
+
+### segredos_app [E1]
+| Coluna | Tipo | Regra |
+|---|---|---|
+| nome | texto, chave | hoje só `recuperacao` (a chave dos HMAC dos códigos) |
+| valor | texto | guardado pelo cofre |
+
 ### projetos [E1]
 | Coluna | Tipo | Regra |
 |---|---|---|

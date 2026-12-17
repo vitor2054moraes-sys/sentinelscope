@@ -1,5 +1,7 @@
 // SentinelScope — interface. Fala só com a API local da mesma origem (/api/...), com o token no cabeçalho
 // Authorization. O token fica em sessionStorage (some quando a janela fecha); nunca no armazenamento permanente nem em cookie.
+// Com o segundo fator, o que fica é o token de SESSÃO (token + código do celular); o token do usuário fica só na memória
+// enquanto a tela pede o código.
 "use strict";
 
 (function () {
@@ -55,8 +57,8 @@
     }
     const r = await fetch(caminho, opcoes);
     const carga = await r.json().catch(() => ({}));
-    if (r.status === 401 && E.eu) sair("A sessão não vale mais (token inválido ou usuário desativado).");
-    if (!r.ok) throw new Error(carga.erro || `erro ${r.status}`);
+    if (r.status === 401 && E.eu) sair("A sessão não vale mais (venceu, ficou parada demais, ou o usuário foi desativado).");
+    if (!r.ok) throw Object.assign(new Error(carga.erro || `erro ${r.status}`), { carga, status: r.status });
     return carga;
   }
   const avisar = (alvo, msg, ok = false) => {
@@ -72,10 +74,15 @@
     $("#form-primeiro").hidden = !(E.saude && E.saude.primeiro_acesso);
     $("#form-entrar").hidden = false;
     $("#painel-token").hidden = true;
+    $("#painel-fator").hidden = true;
+    $("#e-codigo-campo").hidden = !tokenComFator;
     if (msg) avisar("#msg-entrar", msg);
   }
   function sair(msg) {
-    E.token = ""; E.eu = null;
+    if (E.token.startsWith("s1.")) api("POST", "/api/sair", {}).catch(() => {});   // a sessão cai no servidor também
+    E.token = ""; E.eu = null; tokenComFator = "";
+    $("#e-codigo").value = "";
+    $("#aviso-recuperacao").hidden = true;
     sessionStorage.removeItem("sentinelscope.token");
     clearInterval(acompanhar);
     for (const d of $$("dialog[open]")) d.close();
@@ -91,6 +98,7 @@
       throw e;
     }
     sessionStorage.setItem("sentinelscope.token", token);
+    if (E.eu.precisa_2fa) { mostrarPendenciaFator(); return; }
     $("#tela-entrada").hidden = true;
     $("#app").hidden = false;
     $("#e-token").value = "";
@@ -103,11 +111,42 @@
     acompanhar = setInterval(acompanharExecucoes, 1500);
     perguntarInterrompidas().catch(() => {}).finally(guiaNoPrimeiroAcesso);
   }
+  let tokenComFator = "";   // o token do usuário, só na memória, enquanto a tela pede o código do celular
+  async function abrirSessao(codigo) {
+    E.token = tokenComFator;
+    let r;
+    try { r = await api("POST", "/api/sessao", { codigo }); } finally { E.token = ""; }
+    tokenComFator = "";
+    $("#e-codigo").value = "";
+    $("#e-codigo-campo").hidden = true;
+    await entrar(r.token_sessao);
+    if (r.recuperacao_restantes !== undefined) {
+      const a = $("#aviso-recuperacao");
+      a.replaceChildren(el("strong", { text: `Você entrou com um código de recuperação; restam ${r.recuperacao_restantes}.` }),
+        texto(" Se perdeu o celular, configure o novo em Configurações → Segundo fator (Trocar de celular) e gere códigos novos."));
+      a.hidden = false;
+    }
+  }
   $("#form-entrar").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const token = $("#e-token").value.trim();
+    const codigo = $("#e-codigo").value.trim();
     if (!token) { avisar("#msg-entrar", "Cole o token do seu usuário."); return; }
-    try { await entrar(token); avisar("#msg-entrar", "", true); } catch (e) { avisar("#msg-entrar", `Não entrou: ${e.message}.`); }
+    if (tokenComFator && tokenComFator !== token) { tokenComFator = ""; $("#e-codigo-campo").hidden = true; }
+    try {
+      if (tokenComFator) {
+        if (!codigo) { avisar("#msg-entrar", "Digite o código de 6 dígitos do aplicativo (ou um código de recuperação)."); return; }
+        await abrirSessao(codigo);
+      } else await entrar(token);
+      avisar("#msg-entrar", "", true);
+    } catch (e) {
+      if (!tokenComFator && e.carga && e.carga.precisa_codigo) {
+        tokenComFator = token;
+        $("#e-codigo-campo").hidden = false;
+        $("#e-codigo").focus();
+        avisar("#msg-entrar", "Este usuário tem segundo fator: digite o código do aplicativo autenticador.", true);
+      } else avisar("#msg-entrar", `Não entrou: ${e.message}.`);
+    }
   });
   let tokenNovo = "";
   $("#form-primeiro").addEventListener("submit", async (ev) => {
@@ -171,7 +210,7 @@
     E.saude = saude; E.projetos = projetos; E.ferramentas = ferramentas;
     if (!E.projetos.some((p) => p.id === E.pid)) E.pid = E.projetos.length ? E.projetos[E.projetos.length - 1].id : null;
     faixaEstado(); seletorProjeto(); integracoes(); perfisDeCodigo();
-    await Promise.all([carregarProjeto(), usuarios()]);
+    await Promise.all([carregarProjeto(), usuarios(), fatorConta()]);
   }
   async function carregarProjeto() {
     if (E.pid) sessionStorage.setItem("sentinelscope.projeto", String(E.pid));
@@ -446,7 +485,7 @@
   const perfilEscolhido = () => ($$('input[name="perfil"]').find((r) => r.checked) || {}).value || "checagem-passiva";
   const nomeFerramenta = (id) => (E.ferramentas.find((f) => f.id === id) || { nome: id }).nome;
   function perfisDeCodigo() {
-    for (const id of ["gitleaks", "trivy"]) {
+    for (const id of ["gitleaks", "trivy", "semgrep"]) {
       const f = E.ferramentas.find((x) => x.id === id);
       const ligada = Boolean(f && f.ligada);
       const radio = $(`#w-perfil-${id}`);
@@ -476,7 +515,7 @@
     if (passo === 2) {
       const f = perfilEscolhido();
       const urls = alvosDigitados().filter(ehUrl).length, pastas = alvosDigitados().length - urls;
-      if (f === "checagem-passiva" && pastas) return "a checagem passiva só aceita URLs: volte e tire as pastas, ou escolha Gitleaks ou Trivy";
+      if (f === "checagem-passiva" && pastas) return "a checagem passiva só aceita URLs: volte e tire as pastas, ou escolha Gitleaks, Trivy ou Semgrep";
       if (f !== "checagem-passiva" && urls) return `${nomeFerramenta(f)} só aceita pastas locais: volte e tire as URLs, ou escolha o perfil passivo`;
     }
     if (passo === 3) {
@@ -629,11 +668,11 @@
     { titulo: "Registrar a autorização", alvo: "#form-autorizacao", rota: "alvos",
       texto: "O primeiro passo é criar o projeto com a autorização: responsável, documento, período e a frase de confirmação. Fora do período, nada roda. Criar projeto exige o papel admin ou aprovador." },
     { titulo: "Escopo", alvo: "#form-item", rota: "alvos",
-      texto: "O escopo é a lista do que pode ser avaliado: domínio, IP, rede, URL, porta ou uma pasta local (para Gitleaks e Trivy). “Excluir” vence “Incluir”, e o que não está no escopo é bloqueado." },
+      texto: "O escopo é a lista do que pode ser avaliado: domínio, IP, rede, URL, porta ou uma pasta local (para Gitleaks, Trivy e Semgrep). “Excluir” vence “Incluir”, e o que não está no escopo é bloqueado." },
     { titulo: "Conferir um alvo", alvo: "#form-conferir", rota: "alvos",
       texto: "Mostra, sem conectar em nada, se uma URL ou pasta está dentro do escopo e o motivo." },
     { titulo: "Pedir uma varredura", alvo: "#assistente", rota: "varreduras",
-      texto: "O pedido tem 4 passos: alvos, perfil (passivo, Gitleaks ou Trivy), limites e a frase de confirmação. Ele não roda sozinho: vai para aprovação." },
+      texto: "O pedido tem 4 passos: alvos, perfil (passivo, Gitleaks, Trivy ou Semgrep), limites e a frase de confirmação. Ele não roda sozinho: vai para aprovação." },
     { titulo: "Execuções", alvo: "#tabela-execucoes", rota: "varreduras",
       texto: "Aqui ficam os pedidos. Quem tem o papel aprovador aprova ou recusa, com justificativa. O operador inicia, e quem controla pode pausar, retomar ou parar." },
     { titulo: "Achados", alvo: ".filtros", rota: "achados",
@@ -647,7 +686,7 @@
     { titulo: "Desligar o app", alvo: "#b-desligar", rota: "visao-geral",
       texto: "Fechar a janela não desliga o app. Este botão desliga de verdade: varredura em andamento é interrompida, e ao abrir de novo o app pergunta se você quer continuar." },
     { titulo: "Pronto", alvo: "#b-guia", rota: "visao-geral",
-      texto: "Este botão abre o guia de novo quando quiser. Configurações tem os usuários e os papéis (admin, aprovador, operador, leitor)." },
+      texto: "Este botão abre o guia de novo quando quiser. Configurações tem o seu segundo fator (código do celular) e, para o admin, os usuários e os papéis (admin, aprovador, operador, leitor)." },
   ];
   let guiaPasso = 0;
   function guiaLimparDestaque() { for (const x of $$(".guia-alvo")) x.classList.remove("guia-alvo"); }
@@ -953,8 +992,21 @@
         });
         acao.append(b);
       } else acao.append(texto(u.nome === E.eu.nome ? "você" : "—"));
+      if (u.ativo && u.segundo_fator && u.nome !== E.eu.nome) {
+        const z = el("button", { type: "button", text: "Zerar 2º fator" });
+        z.addEventListener("click", async () => {
+          if (z.dataset.confirmar !== "1") { z.dataset.confirmar = "1"; z.textContent = "Confirmar: conferiu a identidade fora do app?"; return; }
+          try {
+            await api("POST", `/api/usuarios/${encodeURIComponent(u.nome)}/segundo-fator/zerar`, {});
+            await usuarios();
+            avisar("#msg-usuario", `Segundo fator de ${u.nome} zerado; as sessões caíram. No próximo acesso, só o token.`, true);
+          } catch (e) { avisar("#msg-usuario", `Recusado: ${e.message}.`); }
+        });
+        acao.append(z);
+      }
       return el("tr", {}, el("td", { class: "mono", text: u.nome }), el("td", { text: u.papeis.join(", ") }),
-        el("td", {}, el("span", { class: `estado ${u.ativo ? "ok" : "bloqueado"}`, text: u.ativo ? "ativo" : "desativado" })), acao);
+        el("td", {}, el("span", { class: `estado ${u.ativo ? "ok" : "bloqueado"}`, text: u.ativo ? "ativo" : "desativado" })),
+        el("td", { text: u.segundo_fator ? "✓ ativo" : "—" }), acao);
     }));
   }
   $("#form-usuario").addEventListener("submit", async (ev) => {
@@ -974,6 +1026,144 @@
       avisar("#msg-usuario", `Recusado: ${e.message}.`);
     }
   });
+
+  // ------------------------------------------------------------------ segundo fator (sessão 02)
+  const so6 = (t) => t.replace(/\D/g, "").slice(0, 6);
+  let seqCampo = 0;
+  function campo(rotulo, attrs = {}) {
+    const id = `f-campo-${++seqCampo}`;
+    const input = el("input", { id, autocomplete: "off", spellcheck: "false", ...attrs });
+    return { caixa: el("div", {}, el("label", { for: id, text: rotulo }), input), input };
+  }
+  function botao(textoBotao, acao, classe) {
+    const b = el("button", { type: "button", class: classe || false, text: textoBotao });
+    b.addEventListener("click", acao);
+    return b;
+  }
+
+  /** Os códigos de recuperação, uma vez. "Continuar" só depois de marcar que guardou. */
+  function mostrarCodigos(caixa, codigos, continuar) {
+    const msg = el("p", { class: "mensagem", role: "status" });
+    const guardei = el("input", { type: "checkbox" });
+    const seguir = botao("Continuar", continuar, "primario");
+    seguir.disabled = true;
+    guardei.addEventListener("change", () => { seguir.disabled = !guardei.checked; });
+    const baixar = () => {
+      const corpo = `SentinelScope — códigos de recuperação (cada um vale uma vez)\n\n${codigos.join("\n")}\n`;
+      const url = URL.createObjectURL(new Blob([corpo], { type: "text/plain;charset=utf-8" }));
+      el("a", { href: url, download: "sentinelscope-codigos-recuperacao.txt" }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    caixa.replaceChildren(
+      el("h3", { text: "Seus códigos de recuperação — aparecem só agora" }),
+      el("p", { text: "Se perder o celular, entre com o token e um destes códigos no lugar do código do aplicativo. Cada um vale uma vez. Guarde fora do computador (papel ou gerenciador de senhas)." }),
+      el("ol", { class: "codigos-recuperacao mono" }, ...codigos.map((c) => el("li", { text: c }))),
+      el("div", { class: "botoes" }, botao("Copiar", () => copiar(codigos.join("\n"), msg)), botao("Baixar (.txt)", baixar)),
+      el("label", { class: "opcao" }, guardei, texto(" Guardei os códigos em lugar seguro")),
+      el("div", { class: "botoes" }, seguir), msg);
+    guardei.focus();
+  }
+
+  /** QR code + código de 6 dígitos. `pedirCodigo` = troca de celular (o servidor pede um código válido antes). */
+  function montarCadastro(caixa, { pedirCodigo = false, terminou, cancelar } = {}) {
+    const msg = el("p", { class: "mensagem", role: "status" });
+    const atual = pedirCodigo ? campo("Código atual do aplicativo (ou um código de recuperação)", { maxlength: "40", autocomplete: "one-time-code" }) : null;
+    const extras = cancelar ? [botao("Cancelar", cancelar)] : [];
+    const gerar = botao("Gerar o QR code", async () => {
+      try {
+        const cad = await api("POST", "/api/segundo-fator/iniciar", atual ? { codigo: atual.input.value.trim() } : {});
+        const cod = campo("Código", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6" });
+        cod.input.addEventListener("input", () => { cod.input.value = so6(cod.input.value); });
+        const form = el("form", { novalidate: true },
+          el("ol", { class: "passos-fator" },
+            el("li", {}, texto("No aplicativo autenticador do celular (Google Authenticator, Microsoft Authenticator, Authy…), toque em adicionar conta e em ler QR code, e aponte a câmera:"),
+              el("img", { class: "qr-fator", src: cad.qr, alt: "QR code para configurar o aplicativo autenticador (SentinelScope)", width: "220", height: "220" })),
+            el("li", {}, texto("Sem câmera? Escolha inserir chave de configuração: conta SentinelScope, chave baseada no tempo:"),
+              el("pre", { class: "evidencia mono", text: cad.segredo.replace(/(.{4})/g, "$1 ").trim() })),
+            el("li", { text: "Digite o código de 6 dígitos que aparecer no aplicativo e clique em Ativar. Em seguida aparecem os códigos de recuperação." })),
+          cod.caixa, el("div", { class: "botoes" }, el("button", { type: "submit", class: "primario", text: "Ativar" }), ...extras), msg);
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          try { terminou(await api("POST", "/api/segundo-fator/confirmar", { codigo: cod.input.value })); }
+          catch (e) { avisar(msg, `Recusado: ${e.message}.`); }
+        });
+        caixa.replaceChildren(form);
+        cod.input.focus();
+      } catch (e) { avisar(msg, `Recusado: ${e.message}.`); }
+    }, "primario");
+    caixa.replaceChildren(...(atual ? [atual.caixa] : []), el("div", { class: "botoes" }, gerar, ...extras), msg);
+  }
+
+  /** Ativou ou trocou: a sessão antiga caiu; a nova vale a partir de agora. */
+  function trocarSessao(r) {
+    E.token = r.token_sessao;
+    sessionStorage.setItem("sentinelscope.token", r.token_sessao);
+  }
+
+  function mostrarPendenciaFator() {
+    $("#form-entrar").hidden = true;
+    $("#form-primeiro").hidden = true;
+    $("#painel-token").hidden = true;
+    $("#painel-fator").hidden = false;
+    $("#tela-entrada").hidden = false;
+    $("#app").hidden = true;
+    const caixa = $("#fator-obrigatorio");
+    montarCadastro(caixa, {
+      terminou: (r) => {
+        trocarSessao(r);
+        mostrarCodigos(caixa, r.codigos_recuperacao, async () => {
+          try { await entrar(r.token_sessao); } catch (e) { mostrarEntrada(`Não entrou: ${e.message}.`); }
+        });
+      },
+    });
+  }
+  $("#b-sair-fator").addEventListener("click", () => sair("Você saiu. O token não ficou guardado nesta janela."));
+
+  /** Painel "Segundo fator" em Configurações (todo usuário). */
+  async function fatorConta() {
+    const caixa = $("#fator-conta");
+    const sit = await api("GET", "/api/segundo-fator").catch(() => null);
+    if (!sit) { caixa.replaceChildren(el("p", { class: "mensagem erro", text: "Não deu para ler a situação do segundo fator." })); return; }
+    const voltar = () => fatorConta();
+    const depoisDeAtivar = (r) => { trocarSessao(r); mostrarCodigos(caixa, r.codigos_recuperacao, voltar); };
+    if (!sit.ativo) {
+      caixa.replaceChildren(
+        el("p", { class: "ajuda", text: "Além do token, pede um código de 6 dígitos do celular. Ao ativar, você recebe 10 códigos de recuperação para o caso de perder o celular." }),
+        el("div", {}));
+      montarCadastro(caixa.lastChild, { terminou: depoisDeAtivar });
+      return;
+    }
+    const msg = el("p", { class: "mensagem", role: "status" });
+    const pouco = sit.codigos_restantes <= 2;
+    const area = el("div", {});
+    const pedirCodigoE = (rotuloBotao, rotuloCampo, enviar) => () => {
+      const c = campo(rotuloCampo, { maxlength: "40", autocomplete: "one-time-code" });
+      const form = el("form", { novalidate: true }, c.caixa,
+        el("div", { class: "botoes" }, el("button", { type: "submit", class: "primario", text: rotuloBotao }), botao("Cancelar", voltar)), msg);
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try { await enviar(c.input.value.trim()); } catch (e) { avisar(msg, `Recusado: ${e.message}.`); }
+      });
+      area.replaceChildren(form);
+      c.input.focus();
+    };
+    const botoes = el("div", { class: "botoes" },
+      botao("Gerar novos códigos de recuperação", pedirCodigoE("Gerar", "Código do aplicativo (os códigos antigos deixam de valer)", async (codigo) => {
+        const r = await api("POST", "/api/segundo-fator/codigos", { codigo });
+        mostrarCodigos(caixa, r.codigos_recuperacao, voltar);
+      })),
+      botao("Trocar de celular", () => montarCadastro(area, { pedirCodigo: true, terminou: depoisDeAtivar, cancelar: voltar })));
+    if (!sit.obrigatorio) {
+      botoes.append(botao("Desativar", pedirCodigoE("Desativar", "Código do aplicativo para desativar", async (codigo) => {
+        await api("POST", "/api/segundo-fator/desativar", { codigo });
+        await fatorConta();
+      })));
+    }
+    caixa.replaceChildren(
+      el("p", {}, el("span", { class: "estado ok", text: "✓ ativo" }), texto(sit.obrigatorio ? " Obrigatório para o papel admin." : "")),
+      el("p", { class: pouco ? "mensagem erro" : "ajuda", text: `${pouco ? "⚠ " : ""}Códigos de recuperação restantes: ${sit.codigos_restantes} de 10` }),
+      botoes, area, msg);
+  }
 
   // ------------------------------------------------------------------ início
   atualizarPassos();

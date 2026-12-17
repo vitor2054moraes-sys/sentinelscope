@@ -24,9 +24,9 @@ controlada, achados com evidência redigida, remediação e trilha de auditoria.
 | Trilha de auditoria só de acréscimo, encadeada por hash | pronto |
 | Redação de segredos em registros e evidências | pronto |
 | Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
-| Análise de código numa pasta local com Gitleaks e Trivy (sem rede) | pronto, se estiverem instalados (ver abaixo) |
+| Análise de código numa pasta local com Gitleaks, Trivy e Semgrep (sem rede) | pronto, se estiverem instalados (ver abaixo) |
 | App local: API, interface no navegador, primeiro acesso e usuários | pronto |
-| Outras ferramentas externas (ZAP, Semgrep, MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
+| Outras ferramentas externas (ZAP, MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
 | Testes ativos | **desligados** |
 
 Nesta etapa o cliente HTTP só conecta em loopback (127.0.0.1/::1) e o resolvedor de nomes não faz DNS externo,
@@ -81,7 +81,18 @@ Configurações, ou pela linha de comando (`usuario`).
 **Na interface**, o token fica só na janela (`sessionStorage`) e vai no cabeçalho; ao fechar, é preciso colá-lo de
 novo. A página não carrega nada de fora e só fala com `/api/` da mesma origem.
 
-A API pede o token no cabeçalho `Authorization: Bearer <token>` e só aceita `Host` 127.0.0.1 ou localhost.
+**Segundo fator.** Cada usuário pode ligar o código do celular (aplicativo autenticador, TOTP) em Configurações; para
+o papel **admin** ele é obrigatório: sem ele, a API só deixa cadastrar. Com o segundo fator ligado, o token sozinho não
+entra mais: token + código abrem uma **sessão** de até 8 horas, que cai com 30 minutos parada, e é ela que a janela
+guarda. Ao ativar, o app mostra **10 códigos de recuperação** uma vez (cada um vale uma entrada; no banco só o HMAC).
+Cinco códigos errados seguidos travam o segundo fator do usuário por 15 minutos. Perdeu o celular e os códigos? Outro
+admin zera em Configurações; sem admin com acesso, no computador do app:
+`python -m sentinelscope zerar-segundo-fator <nome>`. No Windows, a semente fica cifrada pelo DPAPI; noutro sistema,
+em claro na pasta de dados (o núcleo só usa a biblioteca padrão).
+
+A API pede o token (ou o token de sessão) no cabeçalho `Authorization: Bearer <token>` e só aceita `Host` 127.0.0.1
+ou localhost. Com o segundo fator: `POST /api/sessao` (`{"codigo": …}`, com o token do usuário) devolve o token de
+sessão; `POST /api/sair` o encerra.
 Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /api/projetos/<id>/escopo`,
 `POST /api/projetos/<id>/verificar`, `POST /api/projetos/<id>/execucoes`, `POST /api/execucoes/<id>/decisao`,
 `POST /api/execucoes/<id>/iniciar|pausar|retomar|parar`, `POST /api/execucoes/<id>/continuar|encerrar`,
@@ -105,30 +116,37 @@ Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /ap
 
 Os casos estão em `tests/test_escopo.py` e `tests/test_passivo_lab.py`.
 
-## Análise de código (Gitleaks e Trivy)
+## Análise de código (Gitleaks, Trivy e Semgrep)
 
-Duas ferramentas de terceiros rodam numa **pasta local**, sem tocar rede nenhuma:
+Três ferramentas de terceiros rodam numa **pasta local**, sem tocar rede nenhuma:
 
 - **Gitleaks 8.30.1:** segredos esquecidos no código.
 - **Trivy 0.76.1:** dependências com vulnerabilidade conhecida, configuração insegura (Dockerfile, IaC) e
   segredos.
+- **Semgrep 1.182.1:** falhas comuns no código (Python, JavaScript e OWASP Top 10), com regras locais.
 
 Como usar:
 
 1. Em **Alvos e escopo**, inclua a pasta com o tipo *Pasta local (análise de código)*.
-2. Em **Varreduras**, ponha o caminho da pasta como alvo e escolha Gitleaks ou Trivy no passo 2.
+2. Em **Varreduras**, ponha o caminho da pasta como alvo e escolha Gitleaks, Trivy ou Semgrep no passo 2.
 3. O pedido segue o mesmo fluxo da checagem passiva: aprovação, limites e auditoria.
 
 O app não baixa nem instala nada. As ferramentas precisam estar em `~/.ferramentas-seguranca` (ou na pasta da
 variável `SENTINELSCOPE_PASTA_FERRAMENTAS`), e o executável só roda se o sha256 for o fixado em
-`sentinelscope/codigo.py`. Sem isso, aparecem desligadas em **Integrações**, com o motivo.
+`sentinelscope/codigo.py`. O Semgrep é um pacote do Python: o app procura o ambiente em `~/.venvs/semgrep` (ou na
+variável `SENTINELSCOPE_SEMGREP`) e confere um sha256 do pacote inteiro. As regras do Semgrep ficam em
+`~/.ferramentas-seguranca/semgrep-regras-2026-12-16/` (`python.yml`, `javascript.yml`, `owasp-top-ten.yml`), cada uma
+com o sha256 fixado; elas não vêm neste repositório por causa da licença das regras. Sem isso, aparecem desligadas
+em **Integrações**, com o motivo.
 
 Defesas:
 
 - **Pasta:** só do escopo. Pasta de rede, raiz de disco, pasta pessoal inteira e pasta do sistema são recusadas.
-- **Rede:** o Trivy usa a base local, sem atualizar, sem telemetria, e com um proxy morto em 127.0.0.1.
+- **Rede:** o Trivy usa a base local, sem atualizar, sem telemetria, e com um proxy morto em 127.0.0.1. O Semgrep
+  roda sem métricas, sem consultar versão e só com as regras locais, com o mesmo proxy morto.
 - **Segredo:** o valor sai mascarado.
-- **Configuração da pasta:** arquivos de configuração da própria pasta não mudam a regra e geram um aviso.
+- **Configuração da pasta:** arquivos de configuração da própria pasta não mudam a regra e geram um aviso
+  (`.semgrepignore` e o comentário `nosemgrep` também não escondem achado).
 
 Detalhes nas ameaças A22 a A26 de [docs/05](docs/05_seguranca_ameacas_testes.md).
 

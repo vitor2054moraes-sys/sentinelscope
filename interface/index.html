@@ -25,6 +25,9 @@
       <div><label for="e-token">Token do seu usuário</label>
         <input id="e-token" type="password" autocomplete="off" spellcheck="false" aria-describedby="e-token-ajuda">
         <p class="ajuda" id="e-token-ajuda">O token fica só nesta janela e some quando ela fecha.</p></div>
+      <div id="e-codigo-campo" hidden><label for="e-codigo">Código do aplicativo autenticador (ou um código de recuperação)</label>
+        <input id="e-codigo" autocomplete="one-time-code" spellcheck="false" maxlength="40" aria-describedby="e-codigo-ajuda">
+        <p class="ajuda" id="e-codigo-ajuda">Perdeu o celular? Use um dos códigos de recuperação que você guardou.</p></div>
       <button type="submit" class="primario">Entrar</button>
       <p class="mensagem" id="msg-entrar" role="status"></p>
     </form>
@@ -47,6 +50,15 @@
       <pre class="evidencia mono" id="token-novo"></pre>
       <div class="botoes"><button type="button" id="b-copiar-token">Copiar</button><button type="button" class="primario" id="b-guardei">Já guardei: entrar</button></div>
       <p class="mensagem" id="msg-token" role="status"></p>
+    </div>
+
+    <!-- admin sem segundo fator: só o cadastro, antes de abrir o app -->
+    <div class="painel" id="painel-fator" hidden>
+      <h1>Configure o segundo fator</h1>
+      <p>O papel admin gerencia os usuários: por isso, além do token, ele pede um código do celular (aplicativo
+        autenticador). Configure agora para continuar.</p>
+      <div id="fator-obrigatorio"></div>
+      <div class="botoes"><button type="button" id="b-sair-fator">Sair</button></div>
     </div>
   </div>
 </div>
@@ -83,6 +95,7 @@
         <button type="button" class="perigo" id="b-desligar" aria-describedby="nota-desligar">Desligar o app</button></div>
     </div>
     <p class="faixa-estado" role="note" id="faixa-estado">Modo passivo · testes ativos desligados · conexões só em 127.0.0.1</p>
+    <div class="faixa-estado" role="status" id="aviso-recuperacao" hidden></div>
 
     <!-- 1. Visão geral -->
     <section id="s-visao-geral" data-rota="visao-geral" aria-labelledby="t-visao">
@@ -178,7 +191,7 @@
 
     <!-- 4. Varreduras -->
     <section id="s-varreduras" data-rota="varreduras" aria-labelledby="t-varr" hidden>
-      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Pedir uma execução, aprovar, iniciar e acompanhar. Ligados nesta etapa: a checagem passiva (URLs) e a análise de código com Gitleaks e Trivy (pastas locais, sem rede).</p></div></div>
+      <div class="cabecalho"><div><h1 id="t-varr">Varreduras</h1><p class="sub">Pedir uma execução, aprovar, iniciar e acompanhar. Ligados nesta etapa: a checagem passiva (URLs) e a análise de código com Gitleaks, Trivy e Semgrep (pastas locais, sem rede).</p></div></div>
       <div class="painel">
         <ol class="passos" id="passos" aria-label="Etapas do pedido">
           <li>1. Alvos</li><li>2. Perfil</li><li>3. Limites</li><li>4. Confirmação</li>
@@ -186,7 +199,7 @@
         <form id="assistente" novalidate>
           <div class="passo" data-passo="1">
             <fieldset><legend>Alvos (um por linha; todos passam pelo escopo)</legend>
-              <label for="w-alvos">URLs para a checagem passiva, ou pastas locais para Gitleaks/Trivy</label><textarea id="w-alvos" spellcheck="false" placeholder="http://127.0.0.1:8771/"></textarea>
+              <label for="w-alvos">URLs para a checagem passiva, ou pastas locais para Gitleaks, Trivy ou Semgrep</label><textarea id="w-alvos" spellcheck="false" placeholder="http://127.0.0.1:8771/"></textarea>
               <div class="botoes"><button type="button" id="w-conferir">Conferir no escopo</button><button type="button" id="w-lab" hidden>Páginas do laboratório</button></div>
               <ul class="eventos" id="w-conferencia" aria-live="polite"></ul></fieldset>
           </div>
@@ -195,8 +208,9 @@
               <label class="opcao"><input type="radio" name="perfil" value="checagem-passiva" checked> Passivo — um GET por URL; cabeçalhos, cookies, banner, erro verboso</label>
               <label class="opcao" id="w-op-gitleaks"><input type="radio" name="perfil" value="gitleaks" id="w-perfil-gitleaks"> Gitleaks — segredos esquecidos no código de uma pasta (o valor sai mascarado) <span class="estado" id="w-estado-gitleaks"></span></label>
               <label class="opcao" id="w-op-trivy"><input type="radio" name="perfil" value="trivy" id="w-perfil-trivy"> Trivy — dependências com vulnerabilidade conhecida, configuração insegura e segredos numa pasta, com a base local e sem rede <span class="estado" id="w-estado-trivy"></span></label>
+              <label class="opcao" id="w-op-semgrep"><input type="radio" name="perfil" value="semgrep" id="w-perfil-semgrep"> Semgrep — falhas comuns no código (Python, JavaScript e OWASP Top 10) com regras locais fixadas, sem rede e sem métricas <span class="estado" id="w-estado-semgrep"></span></label>
               <label class="opcao desligada"><input type="radio" name="perfil" value="ativo" disabled> Ativo (ZAP ativo, templates intrusivos, ffuf, portas) — <span class="estado desligada">desligado</span> até os testes de escopo e limites e o ok do adm</label>
-              <p class="ajuda" id="w-perfil-ajuda">Gitleaks e Trivy só aceitam pastas no escopo (tipo Pasta local); a checagem passiva só aceita URLs. Cada pasta conta como uma requisição no orçamento.</p>
+              <p class="ajuda" id="w-perfil-ajuda">Gitleaks, Trivy e Semgrep só aceitam pastas no escopo (tipo Pasta local); a checagem passiva só aceita URLs. Cada pasta conta como uma requisição no orçamento.</p>
             </fieldset>
           </div>
           <div class="passo" data-passo="3" hidden>
@@ -289,7 +303,7 @@
             <dt>Retenção de evidências</dt><dd>90 dias</dd>
           </dl></div>
         <div class="painel" id="painel-usuarios"><h2>Usuários e papéis</h2>
-          <div class="tabela-rolagem"><table><thead><tr><th>Usuário</th><th>Papéis</th><th>Estado</th><th>Ação</th></tr></thead><tbody id="tabela-usuarios"></tbody></table></div>
+          <div class="tabela-rolagem"><table><thead><tr><th>Usuário</th><th>Papéis</th><th>Estado</th><th>2º fator</th><th>Ação</th></tr></thead><tbody id="tabela-usuarios"></tbody></table></div>
           <form id="form-usuario" novalidate>
             <h3>Novo usuário</h3>
             <div><label for="u-nome">Nome (letras, números, - _ .)</label><input id="u-nome" autocomplete="off" spellcheck="false"></div>
@@ -305,6 +319,8 @@
           </form>
           <p class="ajuda">Quem aprova não precisa ser quem executa; no modo passivo a autoaprovação é permitida e fica marcada na auditoria.</p></div>
       </div>
+      <div class="painel" id="painel-fator-conta"><h2>Segundo fator (código no celular)</h2>
+        <div id="fator-conta"></div></div>
     </section>
   </main>
 </div>

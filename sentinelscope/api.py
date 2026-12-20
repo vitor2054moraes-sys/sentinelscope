@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import SO_LOOPBACK, __version__
-from . import codigo
+from . import codigo, zap
 from .adaptadores import CATALOGO
 from .erros import Negado
 from .escopo import ErroEscopo
@@ -395,7 +395,9 @@ class _Manipulador(BaseHTTPRequestHandler):
     def r_ferramentas(self, u, c, q):
         de_codigo = [{"id": b.id, "nome": f"{b.nome} {b.versao}", "finalidade": b.finalidade, "risco": b.risco,
                       "tipo": "codigo", **codigo.situacao(b.id)} for b in codigo.BINARIOS.values()]
-        return 200, de_codigo + [{"id": f.id, "nome": f.nome, "finalidade": f.finalidade, "risco": f.risco,
+        de_zap = [{"id": zap.FERRAMENTA_ZAP, "nome": f"{zap.NOME} {zap.VERSAO}", "finalidade": zap.FINALIDADE,
+                   "risco": zap.RISCO, "tipo": "web", **zap.situacao()}]
+        return 200, de_codigo + de_zap + [{"id": f.id, "nome": f.nome, "finalidade": f.finalidade, "risco": f.risco,
                                   "tipo": f.tipo, "ligada": f.ligada, "motivo_desligada": f.motivo_desligada}
                                  for f in CATALOGO]
 

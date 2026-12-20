@@ -485,7 +485,7 @@
   const perfilEscolhido = () => ($$('input[name="perfil"]').find((r) => r.checked) || {}).value || "checagem-passiva";
   const nomeFerramenta = (id) => (E.ferramentas.find((f) => f.id === id) || { nome: id }).nome;
   function perfisDeCodigo() {
-    for (const id of ["gitleaks", "trivy", "semgrep"]) {
+    for (const id of ["gitleaks", "trivy", "semgrep", "zap"]) {
       const f = E.ferramentas.find((x) => x.id === id);
       const ligada = Boolean(f && f.ligada);
       const radio = $(`#w-perfil-${id}`);
@@ -515,8 +515,8 @@
     if (passo === 2) {
       const f = perfilEscolhido();
       const urls = alvosDigitados().filter(ehUrl).length, pastas = alvosDigitados().length - urls;
-      if (f === "checagem-passiva" && pastas) return "a checagem passiva só aceita URLs: volte e tire as pastas, ou escolha Gitleaks, Trivy ou Semgrep";
-      if (f !== "checagem-passiva" && urls) return `${nomeFerramenta(f)} só aceita pastas locais: volte e tire as URLs, ou escolha o perfil passivo`;
+      if ((f === "checagem-passiva" || f === "zap") && pastas) return `${f === "zap" ? "o ZAP" : "a checagem passiva"} só aceita URLs: volte e tire as pastas, ou escolha Gitleaks, Trivy ou Semgrep`;
+      if (f !== "checagem-passiva" && f !== "zap" && urls) return `${nomeFerramenta(f)} só aceita pastas locais: volte e tire as URLs, ou escolha o perfil passivo`;
     }
     if (passo === 3) {
       const l = limites();

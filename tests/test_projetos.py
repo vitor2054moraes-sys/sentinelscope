@@ -182,7 +182,7 @@ class TestExecucao(Base):
             (dict(confirmacao="sim"), AutorizacaoAusente),
             (dict(confirmacao=None), AutorizacaoAusente),
             (dict(modo="ativo"), Negado, "testes ativos"),
-            (dict(ferramenta="zap"), FerramentaDesligada),
+            (dict(ferramenta="zap-ativo"), FerramentaDesligada),
             (dict(ferramenta="nuclei"), FerramentaDesligada),
             (dict(alvos=["http://127.0.0.1:22/"]), Negado, "porta fora do escopo"),
             (dict(alvos=["http://127.0.0.1:8080/", "http://2130706433:8080/"]), Negado, "não canônica"),

@@ -209,8 +209,9 @@
               <label class="opcao" id="w-op-gitleaks"><input type="radio" name="perfil" value="gitleaks" id="w-perfil-gitleaks"> Gitleaks — segredos esquecidos no código de uma pasta (o valor sai mascarado) <span class="estado" id="w-estado-gitleaks"></span></label>
               <label class="opcao" id="w-op-trivy"><input type="radio" name="perfil" value="trivy" id="w-perfil-trivy"> Trivy — dependências com vulnerabilidade conhecida, configuração insegura e segredos numa pasta, com a base local e sem rede <span class="estado" id="w-estado-trivy"></span></label>
               <label class="opcao" id="w-op-semgrep"><input type="radio" name="perfil" value="semgrep" id="w-perfil-semgrep"> Semgrep — falhas comuns no código (Python, JavaScript e OWASP Top 10) com regras locais fixadas, sem rede e sem métricas <span class="estado" id="w-estado-semgrep"></span></label>
+              <label class="opcao" id="w-op-zap"><input type="radio" name="perfil" value="zap" id="w-perfil-zap"> ZAP — spider + scanner passivo, só contra o laboratório (http em 127.0.0.1); sai só por GET, pelo porteiro de escopo <span class="estado" id="w-estado-zap"></span></label>
               <label class="opcao desligada"><input type="radio" name="perfil" value="ativo" disabled> Ativo (ZAP ativo, templates intrusivos, ffuf, portas) — <span class="estado desligada">desligado</span> até os testes de escopo e limites e o ok do adm</label>
-              <p class="ajuda" id="w-perfil-ajuda">Gitleaks, Trivy e Semgrep só aceitam pastas no escopo (tipo Pasta local); a checagem passiva só aceita URLs. Cada pasta conta como uma requisição no orçamento.</p>
+              <p class="ajuda" id="w-perfil-ajuda">Gitleaks, Trivy e Semgrep só aceitam pastas no escopo (tipo Pasta local); a checagem passiva e o ZAP só aceitam URLs (o ZAP, só do laboratório). Cada pasta conta como uma requisição no orçamento; no ZAP, cada página pedida conta.</p>
             </fieldset>
           </div>
           <div class="passo" data-passo="3" hidden>

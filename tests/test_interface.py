@@ -56,7 +56,7 @@ class TestInterface(unittest.TestCase):
     def test_analise_de_codigo_na_tela(self):  # escopo do tipo pasta, perfis Gitleaks/Trivy/Semgrep e a ferramenta no pedido
         html, js = self.ler("index.html"), self.ler("app.js")
         self.assertIn('<option value="pasta">', html)
-        for f in ("gitleaks", "trivy", "semgrep"):
+        for f in ("gitleaks", "trivy", "semgrep", "zap"):
             self.assertRegex(html, rf'<input type="radio" name="perfil" value="{f}" id="w-perfil-{f}">')
         self.assertIn("ferramenta: perfilEscolhido()", js)
         self.assertIn("ehUrl(alvo) ? { url: alvo } : { pasta: alvo }", js)

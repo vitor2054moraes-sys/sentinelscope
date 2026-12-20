@@ -14,7 +14,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import adaptadores, codigo
+from . import adaptadores, codigo, zap
 from .auditoria import Auditoria
 from .banco import Banco
 from .cofre import Cofre
@@ -440,8 +440,11 @@ class Servico:
             if modo != "passivo":
                 raise Negado("testes ativos estão desligados nesta etapa (só com o ok do adm, depois do portão)")
             de_codigo = ferramenta in codigo.FERRAMENTAS_CODIGO
+            de_zap = ferramenta == zap.FERRAMENTA_ZAP
             if de_codigo:
                 codigo.conferir(ferramenta, usar_cache=True)  # FerramentaIndisponivel: não instalada ou trocada
+            elif de_zap:
+                zap.conferir(usar_cache=True)  # FerramentaIndisponivel: não instalado ou trocado
             elif ferramenta != FERRAMENTA:
                 adaptadores.obter(ferramenta).executar()  # levanta FerramentaDesligada com o motivo
             self._exigir_projeto_vigente(projeto)
@@ -454,8 +457,9 @@ class Servico:
             for a in alvos:
                 # análise de código só em pasta local; checagem passiva só em URL (uma não serve de atalho para a outra)
                 d = escopo.verificar_pasta(a) if de_codigo else escopo.verificar_url(a, self.resolvedor)
-                if not d.permitido:
-                    bloqueados.append({"alvo": redigir_url(a)[:300], "motivo": d.motivo})
+                motivo = d.motivo if not d.permitido else (zap.motivo_fora_do_lab(d) if de_zap else "")
+                if motivo:  # o ZAP, além do escopo do projeto, só roda contra o laboratório (http em loopback)
+                    bloqueados.append({"alvo": redigir_url(a)[:300], "motivo": motivo})
                 normalizados.append(d.alvo if de_codigo else a)
             if bloqueados:
                 raise Negado(f"{len(bloqueados)} alvo(s) fora do escopo: "
@@ -537,10 +541,14 @@ class Servico:
         aprov = self.banco.um("SELECT 1 FROM aprovacoes WHERE execucao_id = ? AND decisao = 'aprovada'", (ex["id"],))
         if not aprov:
             raise Negado("execução sem registro de aprovação")
-        if ex["modo"] != "passivo" or ex["ferramenta"] not in {FERRAMENTA} | codigo.FERRAMENTAS_CODIGO:
-            raise Negado("só a checagem passiva e a análise de código (Gitleaks, Trivy, Semgrep) estão ligadas nesta etapa")
+        if ex["modo"] != "passivo" or \
+                ex["ferramenta"] not in {FERRAMENTA, zap.FERRAMENTA_ZAP} | codigo.FERRAMENTAS_CODIGO:
+            raise Negado("só a checagem passiva, o ZAP em spider + passivo e a análise de código (Gitleaks, Trivy, "
+                         "Semgrep) estão ligados nesta etapa")
         if ex["ferramenta"] in codigo.FERRAMENTAS_CODIGO:
             codigo.conferir(ex["ferramenta"], usar_cache=True)  # sumiu ou foi trocada depois do pedido: não começa
+        elif ex["ferramenta"] == zap.FERRAMENTA_ZAP:
+            zap.conferir(usar_cache=True)
         self._exigir_projeto_vigente(projeto)
         if escopo.hash != ex["escopo_hash"]:
             raise Negado("o escopo mudou depois da aprovação: peça nova execução e nova aprovação")
@@ -700,6 +708,9 @@ class Servico:
         if ex["ferramenta"] in codigo.FERRAMENTAS_CODIGO:  # o executável é conferido de novo antes de cada pasta
             checagem = codigo.AnaliseCodigo(ex["ferramenta"], escopo, controle, registrar=registrar,
                                             antes_de_cada=antes_de_cada)
+        elif ex["ferramenta"] == zap.FERRAMENTA_ZAP:  # instalação conferida de novo, travada, antes de cada alvo
+            checagem = zap.AnaliseZap(escopo, controle, self.resolvedor, registrar=registrar,
+                                      antes_de_cada=antes_de_cada, fabrica=self.fabrica)
         else:
             checagem = ChecagemPassiva(escopo, controle, self.resolvedor, registrar=registrar,
                                        antes_de_cada=antes_de_cada, fabrica=self.fabrica,

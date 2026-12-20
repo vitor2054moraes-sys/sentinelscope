@@ -205,8 +205,12 @@ class TestFluxoPelaApi(Base):
             _, _, achados = self.pedir("GET", f"/api/projetos/{p['id']}/achados", quem="leitor")
             self.assertIn("erro-verboso", {a["regra_id"] for a in achados})
             _, _, ferramentas = self.pedir("GET", "/api/ferramentas", quem="leitor")
-            self.assertTrue(all(not f["ligada"] for f in ferramentas if f["tipo"] != "codigo"),
-                            "ferramenta de alvo web continua desligada")
+            self.assertTrue(all(not f["ligada"] for f in ferramentas if f["tipo"] != "codigo" and f["id"] != "zap"),
+                            "ferramenta de alvo web continua desligada (o ZAP em spider + passivo é a exceção)")
+            from sentinelscope import zap
+            ficha_zap = next(f for f in ferramentas if f["id"] == "zap")
+            self.assertEqual(ficha_zap["ligada"], zap.situacao()["ligada"], "o ZAP só aparece ligado se conferido")
+            self.assertEqual(next(f for f in ferramentas if f["id"] == "zap-ativo")["ligada"], False)
             from sentinelscope import codigo
             for f in ferramentas:
                 if f["tipo"] == "codigo" and f["id"] in codigo.BINARIOS:

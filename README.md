@@ -26,7 +26,8 @@ controlada, achados com evidência redigida, remediação e trilha de auditoria.
 | Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
 | Análise de código numa pasta local com Gitleaks, Trivy e Semgrep (sem rede) | pronto, se estiverem instalados (ver abaixo) |
 | App local: API, interface no navegador, primeiro acesso e usuários | pronto |
-| Outras ferramentas externas (ZAP, MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligadas**: só desenhadas |
+| OWASP ZAP em spider + scanner passivo, só contra o laboratório (saída pelo porteiro de escopo) | pronto, se estiver instalado (ver abaixo) |
+| Scanner ativo do ZAP e as outras ferramentas externas (MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligados**: só desenhados |
 | Testes ativos | **desligados** |
 
 Nesta etapa o cliente HTTP só conecta em loopback (127.0.0.1/::1) e o resolvedor de nomes não faz DNS externo,
@@ -150,10 +151,44 @@ Defesas:
 
 Detalhes nas ameaças A22 a A26 de [docs/05](docs/05_seguranca_ameacas_testes.md).
 
+## ZAP: spider e scanner passivo, só contra o laboratório
+
+O **OWASP ZAP 2.17.1** (com o Java Temurin 21.0.13.1) roda pelo app só em dois modos: o *spider* (segue os links das
+páginas) e o *scanner passivo* (só lê as respostas). O scanner ativo, que envia entradas de ataque, segue desligado.
+Nesta etapa o alvo só pode ser o laboratório: `http://` em 127.0.0.1 ou ::1.
+
+Como usar:
+
+1. Em **Alvos e escopo**, inclua o IP 127.0.0.1 e a porta do laboratório (o botão "Laboratório" do passo 1 preenche
+   as URLs).
+2. Em **Varreduras**, escolha ZAP no passo 2. Cada página pedida conta nos limites (taxa, total, por alvo, duração).
+3. Aprovação, limites e auditoria são os mesmos da checagem passiva. Uma rodada leva cerca de 30 a 60 s (o Java e os
+   add-ons do ZAP sobem a cada alvo).
+
+Como fica contido:
+
+- **Porteiro de escopo:** o ZAP não fala com a rede. A saída dele é um proxy do app em 127.0.0.1, com usuário e senha
+  sorteados a cada rodada. Cada pedido passa pelo escopo, pelos limites e pelo mesmo cliente fixado da checagem
+  passiva. Só sai GET: CONNECT (túnel), POST e os outros métodos são recusados e anotados na auditoria.
+- **Plano gerado pelo app:** o Automation Framework do ZAP recebe um plano com uma lista fechada de jobs
+  (`passiveScan-config`, `spider`, `passiveScan-wait`, `report`). O spider não envia formulário nem lê robots.txt ou
+  sitemap.
+- **Vigia de rede:** a cada segundo o app confere as portas dos processos do ZAP (netstat do Windows). Porta aberta
+  fora do loopback, conexão para fora de 127.0.0.1/::1 ou conexão direta a outra porta local (pulando o porteiro)
+  mata o processo na hora, e a execução termina em erro.
+- **Instalação fixa:** o app confere o sha256 de cada arquivo das duas instalações (cerca de 3 s) antes de rodar.
+  Todos esses arquivos ficam abertos sem escrita durante a rodada. O ZAP roda com `-cmd -silent` (sem checar
+  atualização, sem notícias, sem telemetria), API desligada, OAST só em 127.0.0.1, pasta de trabalho temporária e
+  ambiente mínimo.
+
+As instalações ficam em `~/.ferramentas-seguranca/zap-2.17.1/` e `~/.ferramentas-seguranca/temurin-jre-21.0.13.1/`.
+Sem elas, ou fora do Windows, o ZAP aparece desligado em **Integrações**, com o motivo. Detalhes nas ameaças A27 a
+A31 de [docs/05](docs/05_seguranca_ameacas_testes.md).
+
 ## Estrutura
 
 ```
-sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, análise de código, API, linha de comando)
+sentinelscope/   núcleo (escopo, projetos, papéis, limites, redação, auditoria, checagem passiva, análise de código, ZAP, API, linha de comando)
 laboratorio/     app intencionalmente mal configurado, só para o loopback (ver laboratorio/README.md)
 interface/       interface no navegador (HTML, CSS e JS sem dependência), servida pela API
 tests/           testes com unittest (DNS simulado; servidores só em 127.0.0.1)

@@ -53,11 +53,11 @@ CATALOGO: tuple[FichaFerramenta, ...] = (
                     f"crawler acha links fora do escopo por natureza; sem o porteiro não liga; {_SEM_INSTALACAO}"),
     FichaFerramenta("nuclei", "ProjectDiscovery Nuclei", "verificações por templates", "R1-R3",
                     f"falta curadoria dos templates e prova de que os intrusivos ficam de fora; {_SEM_INSTALACAO}"),
-    FichaFerramenta("zap", "OWASP ZAP", "spider e scanner passivo/ativo", "R1-R3",
-                    "instalado em 16/12/2026 com o ok do adm (ZAP 2.17.1 e Java Temurin 21.0.13.1, sha256 "
-                    "conferido), ainda sem ligação com o app: falta provar em teste que só o spider e o passivo "
-                    "rodam, só contra o laboratório e sem rede para fora. O scanner ativo envia entradas de ataque: "
-                    "só depois do portão de testes ativos"),
+    # o ZAP em spider + passivo, contra o laboratório, roda pelo app desde 19/12/2026 (sentinelscope/zap.py)
+    FichaFerramenta("zap-ativo", "OWASP ZAP (scanner ativo)", "scanner ativo: envia entradas de ataque", "R3",
+                    "o ZAP roda só em spider + passivo, contra o laboratório (ok do adm de 16/12/2026). O scanner "
+                    "ativo envia entradas de ataque: só depois do portão de testes ativos, em sessão própria e com o "
+                    "ok do adm"),
     FichaFerramenta("ffuf", "ffuf", "descoberta controlada de conteúdo e parâmetros", "R2",
                     f"volume alto por natureza; nunca em login (brute force é proibido); {_SEM_INSTALACAO}"),
     FichaFerramenta("testssl", "testssl.sh", "avaliação de TLS/SSL", "R2",

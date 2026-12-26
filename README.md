@@ -9,6 +9,9 @@ Plataforma **self-hosted** para avaliação de segurança de aplicações web **
 Ela organiza o fluxo de um pentest autorizado: projeto com autorização registrada, escopo validado, execução
 controlada, achados com evidência redigida, remediação e trilha de auditoria.
 
+**Hoje ela só faz análise passiva, e só contra um laboratório que roda no próprio computador.** Ela olha cabeçalhos, cookies e respostas, e não ataca nada. Nenhum site de
+verdade foi avaliado com ela. À parte, analisa o código de uma pasta local (Gitleaks, Trivy e Semgrep), sem usar a rede.
+
 > **Uso permitido: só em sistemas que você tem autorização por escrito para avaliar.** O SentinelScope não tem e
 > não terá exploração automática, payload destrutivo, brute force, evasão de controles, persistência, roubo de
 > credencial ou exfiltração de dados.
@@ -231,6 +234,10 @@ docs/            arquitetura, modelo de dados, matriz de ferramentas, plano de i
 ## Sobre os documentos
 
 Os documentos em `docs/` citam "a especificação" (o pedido original, que não está publicado) e "o adm" (quem administra o projeto e decide o que liga: Docker, ferramentas externas, testes ativos).
+
+## Sobre o projeto
+
+Projeto pessoal, construído com apoio de IA (Claude Code) como par de programação: por isso os commits o trazem como coautor.
 
 ## Licença
 

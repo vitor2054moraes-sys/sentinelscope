@@ -120,6 +120,7 @@ ROTAS: list[tuple[str, re.Pattern, str]] = [(m, re.compile(p), f) for m, p, f in
     ("GET", r"/api/projetos/(\d+)/execucoes", "listar_execucoes"),
     ("POST", r"/api/projetos/(\d+)/execucoes", "solicitar"),
     ("GET", r"/api/projetos/(\d+)/achados", "achados"),
+    ("POST", r"/api/projetos/(\d+)/relatorio", "relatorio"),
     ("GET", r"/api/execucoes/pendentes", "pendentes"),
     ("GET", r"/api/execucoes/(\d+)", "ver_execucao"),
     ("POST", r"/api/execucoes/(\d+)/decisao", "decidir"),
@@ -465,6 +466,9 @@ class _Manipulador(BaseHTTPRequestHandler):
 
     def r_achados(self, u, c, q, pid):
         return 200, self.s.achados(int(pid))
+
+    def r_relatorio(self, u, c, q, pid):  # POST: deixa rastro na trilha
+        return 201, self.s.relatorio(u, int(pid))
 
     def r_evidencias(self, u, c, q, aid):
         return 200, self.s.evidencias(int(aid))

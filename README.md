@@ -25,6 +25,7 @@ controlada, achados com evidência redigida, remediação e trilha de auditoria.
 | Redação de segredos em registros e evidências | pronto |
 | Checagem passiva própria (cabeçalhos, cookies, banner de versão, página de erro verbosa) | pronto, só contra o laboratório local |
 | Análise de código numa pasta local com Gitleaks, Trivy e Semgrep (sem rede) | pronto, se estiverem instalados (ver abaixo) |
+| Relatório para o cliente em HTML (vira PDF pelo Imprimir), com o que fazer primeiro e o que mudou | pronto |
 | App local: API, interface no navegador, primeiro acesso e usuários | pronto |
 | OWASP ZAP em spider + scanner passivo, só contra o laboratório (saída pelo porteiro de escopo) | pronto, se estiver instalado (ver abaixo) |
 | Scanner ativo do ZAP e as outras ferramentas externas (MobSF, Nuclei, Subfinder, httpx, Katana, ffuf, testssl.sh, Naabu/Nmap) | **desligados**: só desenhados |
@@ -100,6 +101,20 @@ Rotas principais: `POST /api/projetos` (com a frase de confirmação), `POST /ap
 `GET /api/execucoes/pendentes`, `POST /api/desligar`, `GET /api/projetos/<id>/execucoes`,
 `GET /api/projetos/<id>/achados`, `GET /api/auditoria/verificar`, `GET|POST /api/usuarios` (admin) e
 `POST /api/primeiro-acesso` (só com banco sem usuário e o código).
+
+## O relatório para o cliente
+
+Em **Relatórios**, "Gerar relatório para o cliente" baixa um arquivo HTML só, sem script e sem nada de fora. Abra no navegador e use Imprimir para
+salvar em PDF. A primeira página é para quem decide: quantos pontos estão em aberto, o que mudou e as cinco primeiras correções. O resto é para quem
+corrige: cada ponto com onde, por que importa, como corrigir e a evidência já sem segredos.
+
+- **Sem nota e sem selo.** O relatório diz o que a avaliação não cobre, na primeira página.
+- **O que sumiu não vira "corrigido" sozinho.** Só com a mesma ferramenta e os mesmos alvos o relatório diz que um ponto não apareceu mais, e pede a
+  confirmação de uma pessoa.
+- **O corrigido que volta reabre sozinho,** com a decisão antiga no motivo.
+- **O SHA-256 do arquivo fica na trilha de auditoria:** dá para provar qual versão foi entregue.
+
+Rota: `POST /api/projetos/<id>/relatorio` (admin, aprovador ou operador).
 
 ## Como o escopo é validado
 

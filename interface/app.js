@@ -915,6 +915,27 @@
     $("#tabela-relatorio").replaceChildren(...SEV.map(([id]) => el("tr", {}, el("td", {}, selo(id)),
       ...["aberto", "aceito", "corrigido", "falso_positivo"].map((st) => el("td", { class: "num", text: conta(id, st) })))));
   }
+  const nomeDeArquivo = (nome) => nome.normalize("NFD").replace(/[^\w-]+/g, "-").replace(/-+/g, "-").toLowerCase();
+  function baixar(conteudo, tipo, arquivo) {
+    const url = URL.createObjectURL(new Blob([conteudo], { type: tipo }));
+    const a = el("a", { href: url, download: arquivo });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  // uma célula que começa com = + - @ vira fórmula quando a planilha abre o CSV, e o título vem do alvo avaliado
+  const celula = (c) => `"${String(c).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""')}"`;
+  $("#gerar-relatorio").addEventListener("click", async (ev) => {
+    if (!E.projeto) { avisar("#msg-relatorio", "Escolha um projeto primeiro."); return; }
+    const b = ev.currentTarget, p = E.projeto;
+    b.disabled = true;
+    try {
+      const r = await api("POST", `/api/projetos/${p.id}/relatorio`, {});
+      baixar(r.html, "text/html", `relatorio-${nomeDeArquivo(p.nome)}-${r.gerado_em.slice(0, 10)}.html`);
+      avisar("#msg-relatorio", `Relatório gerado. Impressão digital (SHA-256), que também ficou na auditoria: ${r.sha256}`, true);
+    } catch (e) { avisar("#msg-relatorio", e.message); } finally { b.disabled = false; }
+  });
   for (const b of $$("[data-exportar]")) {
     b.addEventListener("click", () => {
       if (!E.projeto) { avisar("#msg-relatorio", "Escolha um projeto primeiro."); return; }
@@ -932,14 +953,8 @@
         }, null, 2)
         : ["id;severidade;confianca;titulo;ativo;local;regra;status;recomendacao"].concat(E.achados.map((a) =>
           [a.id, ROT_SEV[a.severidade], a.confianca, a.titulo, a.ativo, a.local, a.regra_id, ROT_STATUS[a.status], a.recomendacao]
-            .map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";"))).join("\n");
-      const url = URL.createObjectURL(new Blob([conteudo], { type: formato === "json" ? "application/json" : "text/csv" }));
-      const nome = p.nome.normalize("NFD").replace(/[^\w-]+/g, "-").replace(/-+/g, "-").toLowerCase();
-      const a = el("a", { href: url, download: `sentinelscope-${nome}.${formato}` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+            .map(celula).join(";"))).join("\n");
+      baixar(conteudo, formato === "json" ? "application/json" : "text/csv", `sentinelscope-${nomeDeArquivo(p.nome)}.${formato}`);
       avisar("#msg-relatorio", `Arquivo ${formato.toUpperCase()} gerado.`, true);
     });
   }

@@ -14,7 +14,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import adaptadores, codigo, zap
+from . import adaptadores, codigo, relatorio, zap
 from .auditoria import Auditoria
 from .banco import Banco
 from .cofre import Cofre
@@ -840,15 +840,25 @@ class Servico:
             raise erro
         return self.execucao(execucao_id)
 
+    def _reabrir(self, linha, execucao_id: int) -> None:
+        """Um achado dado como corrigido apareceu de novo: volta para "aberto", com a decisão antiga no motivo. Sem isto, a
+        falha que voltou ficaria escondida entre os corrigidos. Risco aceito e falso positivo ficam como a pessoa decidiu."""
+        motivo = f"Voltou a aparecer na execução {execucao_id}. Antes, corrigido: {linha['status_justificativa']}"[:1000]
+        self.banco.executar("UPDATE achados SET status = 'aberto', status_justificativa = ? WHERE id = ?", (motivo, linha["id"]))
+        self.auditoria.registrar(usuario="sistema", acao="achado.reabrir", resultado="ok", projeto_id=linha["projeto_id"],
+                                 detalhes={"achado_id": linha["id"], "execucao_id": execucao_id})
+
     def _gravar_achados(self, projeto_id: int, execucao_id: int, achados) -> None:
         agora = self._agora_txt()
         reter = formatar_horario(self.agora() + RETENCAO_EVIDENCIA)
         with self.banco.trava:
             for a in achados:
-                linha = self.banco.um("SELECT id FROM achados WHERE projeto_id = ? AND chave_dedup = ?",
+                linha = self.banco.um("SELECT * FROM achados WHERE projeto_id = ? AND chave_dedup = ?",
                                       (projeto_id, a.chave_dedup))
                 if linha:
                     aid = linha["id"]
+                    if linha["status"] == "corrigido":
+                        self._reabrir(linha, execucao_id)
                     self.banco.executar("UPDATE achados SET ultima_vez = ? WHERE id = ?", (agora, aid))
                 else:
                     aid = self.banco.executar(
@@ -913,6 +923,39 @@ class Servico:
     def evidencias(self, achado_id: int) -> list[dict]:
         return [dict(l) for l in self.banco.todos("SELECT * FROM evidencias WHERE achado_id = ? ORDER BY id",
                                                    (achado_id,))]
+
+    def relatorio(self, autor: Usuario | None, projeto_id: int) -> dict:
+        """O arquivo HTML para o cliente. O SHA-256 dele vai para a trilha: dá para provar depois qual versão foi entregue."""
+        quem = autor.nome if autor else "anonimo"
+        projeto = self.projeto(projeto_id)
+        try:
+            exigir(autor, "relatorio.gerar")
+        except Negado as e:
+            self._negar(quem, "relatorio.gerar", e, projeto_id=projeto_id)
+            raise
+        with self.banco.trava:                       # um retrato só: nenhuma varredura grava no meio da leitura
+            achados = self.achados(projeto_id)
+            vistos: dict[int, set[int]] = {}
+            evidencias: dict[int, dict] = {}
+            for l in self.banco.todos("SELECT e.* FROM evidencias e JOIN achados a ON a.id = e.achado_id WHERE a.projeto_id = ? ORDER BY e.id", (projeto_id,)):
+                vistos.setdefault(l["achado_id"], set()).add(l["execucao_id"])
+                evidencias[l["achado_id"]] = dict(l)
+            reabertos = {json.loads(l["detalhes_json"]).get("achado_id") for l in self.banco.todos(
+                "SELECT detalhes_json FROM auditoria WHERE projeto_id = ? AND acao = 'achado.reabrir'", (projeto_id,))}
+            execucoes = [dict(l) for l in self.banco.todos("SELECT * FROM execucoes WHERE projeto_id = ? ORDER BY id", (projeto_id,))]
+            escopo = [dict(l) for l in self.banco.todos("SELECT * FROM escopo_itens WHERE projeto_id = ? ORDER BY efeito DESC, id", (projeto_id,))]
+            v = self.auditoria.verificar()
+            ultimo = self.banco.um("SELECT hash FROM auditoria ORDER BY seq DESC LIMIT 1")
+        agora = self._agora_txt()
+        texto = relatorio.html(
+            relatorio.montar(projeto=projeto, escopo=escopo, execucoes=execucoes, achados=achados, vistos=vistos, reabertos=reabertos,
+                             evidencias=evidencias),
+            gerado_em=agora, gerado_por=autor.nome,
+            auditoria={"integra": v.integra, "total": v.total, "primeira_quebra": v.primeira_quebra, "ultimo_hash": ultimo["hash"] if ultimo else ""})
+        resumo = hashlib.sha256(texto.encode("utf-8")).hexdigest()
+        self.auditoria.registrar(usuario=autor.nome, acao="relatorio.gerar", resultado="ok", projeto_id=projeto_id,
+                                 detalhes={"sha256": resumo, "achados": len(achados)})
+        return {"html": texto, "sha256": resumo, "gerado_em": agora}
 
     def decidir_achado(self, autor: Usuario | None, achado_id: int, status: str, justificativa: str) -> dict:
         quem = autor.nome if autor else "anonimo"

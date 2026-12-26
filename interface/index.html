@@ -269,8 +269,8 @@
 
     <!-- 8. Relatórios -->
     <section id="s-relatorios" data-rota="relatorios" aria-labelledby="t-rel" hidden>
-      <div class="cabecalho"><div><h1 id="t-rel">Relatórios</h1><p class="sub">Exporta o projeto escolhido: autorização, escopo, execuções e achados (evidências já redigidas).</p></div>
-        <div class="botoes"><button type="button" data-exportar="json">Exportar JSON</button><button type="button" data-exportar="csv">Exportar CSV dos achados</button></div></div>
+      <div class="cabecalho"><div><h1 id="t-rel">Relatórios</h1><p class="sub">O relatório para o cliente é um arquivo HTML: abra no navegador e use Imprimir para salvar em PDF. JSON e CSV levam os mesmos dados para outro programa.</p></div>
+        <div class="botoes"><button type="button" class="primario" id="gerar-relatorio">Gerar relatório para o cliente</button><button type="button" data-exportar="json">Exportar JSON</button><button type="button" data-exportar="csv">Exportar CSV dos achados</button></div></div>
       <div class="painel"><div class="tabela-rolagem"><table><thead><tr><th>Severidade</th><th class="num">Abertos</th><th class="num">Aceitos</th><th class="num">Corrigidos</th><th class="num">Falsos positivos</th></tr></thead><tbody id="tabela-relatorio"></tbody></table></div>
         <p class="ajuda">O arquivo é montado aqui mesmo, a partir do que a API devolveu; nada é enviado para fora.</p>
         <p class="mensagem" id="msg-relatorio" role="status"></p></div>

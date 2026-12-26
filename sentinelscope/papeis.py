@@ -16,6 +16,7 @@ PERMISSOES: dict[str, frozenset[str]] = {
     "execucao.iniciar": frozenset({"operador"}),
     "execucao.controlar": frozenset({"admin", "aprovador", "operador"}),  # pausar, retomar, parar
     "achado.decidir": frozenset({"aprovador", "operador"}),
+    "relatorio.gerar": frozenset({"admin", "aprovador", "operador"}),   # sai do app, para o cliente: o leitor só vê a tela
     "ler": frozenset(PAPEIS),
 }
 

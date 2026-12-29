@@ -79,6 +79,9 @@ button.primario { background: var(--texto); color: #11161c; border-color: var(--
 button.primario:hover:not(:disabled) { background: #ffffff; }
 button.perigo { border-color: #7a2a33; color: #ffb3bb; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* o botão afunda um pouco no clique: mostra que ouviu (29/12/2026). O menu é de links e fica parado. */
+button, .botao { transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+button:active:not(:disabled), .botao:active { transform: scale(0.97); }
 
 /* ---------- severidade: cor + rótulo ---------- */
 .sev { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 1px 8px 1px 6px; border-radius: 999px; border: 1px solid var(--borda); background: var(--superficie-2); white-space: nowrap; }
@@ -179,13 +182,22 @@ section[hidden] { display: none; }
   main { padding: 16px; }
   .detalhe { grid-template-columns: 1fr; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } button:active, .botao:active { transform: none; } }
 @media (forced-colors: active) { .sev::before, .grafico .barra { forced-color-adjust: none; } }
 
 form > div, form > button, form > .aviso { margin-top: 10px; }
 
 /* ---------- entrada, barra do topo, mensagens ---------- */
-.entrada { min-height: 100vh; display: grid; place-items: start center; padding: 48px 16px; }
+.entrada { min-height: 100vh; display: grid; place-items: start center; padding: 48px 16px;
+  /* o fundo (29/12/2026, pedido do adm: "uma imagem que tenha relação com o produto"): a mira do escopo, anéis e cruz
+     finos, só em CSS (nada de fora). É enfeite e fica atrás do cartão. */
+  background:
+    linear-gradient(90deg, transparent calc(50% - 0.5px), rgb(169 178 191 / 0.07) calc(50% - 0.5px) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(0deg, transparent calc(50% - 0.5px), rgb(169 178 191 / 0.07) calc(50% - 0.5px) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    repeating-radial-gradient(circle at 50% 50%, transparent 0 119px, rgb(169 178 191 / 0.08) 119px 120px),
+    radial-gradient(circle at 50% 50%, rgb(51 140 237 / 0.08), transparent 55%),
+    var(--fundo); }
+.caixa-entrada { background: color-mix(in oklab, var(--fundo) 82%, transparent); border-radius: 12px; padding: 4px; }
 .entrada[hidden], .app[hidden] { display: none; }
 .caixa-entrada { width: min(560px, 100%); display: grid; gap: 16px; }
 .caixa-entrada .marca { padding: 0; }
